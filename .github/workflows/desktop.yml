@@ -1,0 +1,46 @@
+name: Desktop packaging
+on:
+  pull_request:
+    paths:
+      - 'linux/**'
+      - 'macos/**'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package the distribution's jq with linuxdeploy
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y jq desktop-file-utils adwaita-icon-theme
+          icon=$(find /usr/share/icons/Adwaita -name application-x-executable.png -print -quit)
+          cp "$icon" jq.png
+          printf '%s\n' '[Desktop Entry]' Type=Application Name=jq Exec=jq Icon=jq 'Categories=Utility;' > jq.desktop
+          python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" deploy \
+            --appdir AppDir --executable /usr/bin/jq --desktop-file jq.desktop --icon-file jq.png
+          python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" pack --no-appstream AppDir jq.AppImage
+          ./jq.AppImage --appimage-extract >/dev/null
+          ./squashfs-root/AppRun --version
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package and sign Homebrew jq as an app and a portable folder
+        run: |
+          brew install jq dylibbundler
+          binary="$(brew --prefix jq)/bin/jq"
+          python3 macos/package_app.py --binary "$binary" --app "JSON Tool.app" \
+            --identifier org.example.jq --version 1.0 --dmg "JSON Tool.dmg"
+          "JSON Tool.app/Contents/MacOS/jq" --version
+          hdiutil verify "JSON Tool.dmg"
+          mkdir stage
+          cp "$binary" stage/jq
+          chmod u+w stage/jq
+          python3 macos/bundle_runtime.py stage --executable jq --build . --notices stage/licenses
+          codesign --verify --strict stage/jq
+          stage/jq --version
