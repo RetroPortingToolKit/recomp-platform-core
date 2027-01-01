@@ -74,7 +74,11 @@ def write_entries(output, entries, *, level=None, exclusive=True, prefix="", inf
                     shutil.copyfileobj(src, dst)
             elif info_factory is not None:
                 info = info_factory(root + name, source)
-                archive.writestr(info, source if isinstance(source, bytes) else Path(source).read_bytes())
+                if isinstance(source, bytes):
+                    archive.writestr(info, source, compresslevel=level)
+                else:
+                    with Path(source).open("rb") as src, archive.open(info, "w") as dst:
+                        shutil.copyfileobj(src, dst)
             elif isinstance(source, bytes):
                 archive.writestr(root + name, source)
             else:
