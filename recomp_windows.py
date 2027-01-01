@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import deque
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -30,7 +31,17 @@ def pe_machine(path: Path) -> int:
 def windows_closure(stage: Path, cache: dict, runtime_dirs: list[Path]) -> None:
     objdump = cache.get('CMAKE_OBJDUMP')
     if not objdump or objdump.endswith('-NOTFOUND'):
-        objdump = shutil.which('x86_64-w64-mingw32-objdump') or shutil.which('objdump')
+        # Prefer the selected compiler's bin directory. Python can otherwise
+        # find a Unix shell shim that native Windows CMake cannot execute.
+        compiler = cache.get('CMAKE_C_COMPILER')
+        names = ['x86_64-w64-mingw32-objdump', 'objdump', 'llvm-objdump']
+        if os.name == 'nt':
+            names = [name + '.exe' for name in names]
+        paths = [None]
+        if compiler and Path(compiler).is_absolute():
+            paths.insert(0, str(Path(compiler).parent))
+        objdump = next((found for path in paths for name in names
+                        if (found := shutil.which(name, path=path))), None)
     if not objdump:
         raise ValueError('The Windows runtime closure requires MinGW objdump')
     roots = list(map(Path, runtime_dirs))
