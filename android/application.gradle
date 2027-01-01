@@ -1,0 +1,83 @@
+// Apply from an engine Android application module after defining recompApp.
+def app = project.ext.recompApp
+def root = file(app.platformRoot)
+def sdl = file(app.sdlRoot)
+def runtimeAssets = layout.buildDirectory.dir('generated/recompPlatform')
+def signingFile = providers.gradleProperty('recompSigningProperties').orNull
+def keys = new Properties()
+if (signingFile) {
+    file(signingFile).withInputStream { keys.load(it) }
+    if (!['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].every { keys.getProperty(it) })
+        throw new GradleException('Incomplete release signing properties')
+}
+def stage = tasks.register('stageRecompPlatform', Sync) {
+    into runtimeAssets
+    from(new File(root, 'LICENSE')) {
+        into 'notices'
+        rename { 'recomp-platform-core.txt' }
+    }
+    from(new File(sdl, 'LICENSE.txt')) {
+        into 'notices'
+        rename { 'SDL2.txt' }
+    }
+    if (app.pad) from(file(app.pad)) { rename { 'recomp-pad.json' } }
+}
+android {
+    compileSdk 35
+    ndkVersion(app.ndkVersion ?: '27.1.12297006')
+    namespace app.namespace
+    defaultConfig {
+        applicationId app.applicationId
+        versionCode app.versionCode
+        versionName app.versionName
+        minSdk 24
+        targetSdk 35
+        ndk { abiFilters(*(app.abis ?: ['arm64-v8a'])) }
+        manifestPlaceholders += [
+            gameTitle: app.title, gameIcon: app.icon ?: '@android:drawable/sym_def_app_icon',
+            gameActivity: app.activity ?: 'org.retroporting.platform.PlatformActivity',
+            gameOrientation: app.orientation ?: 'sensorLandscape',
+            gameLibrary: app.target, gamePad: app.pad ? 'recomp-pad.json' : 'none'
+        ]
+        externalNativeBuild.cmake {
+            targets app.target
+            arguments '-DANDROID_STL=c++_shared', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                "-DSDL2_SOURCE_DIR=${sdl.absolutePath.replace('\\','/')}",
+                "-DRECOMP_PLATFORM_ROOT=${root.absolutePath.replace('\\','/')}"
+            if (app.arguments) arguments(*app.arguments)
+        }
+    }
+    if (signingFile) {
+        signingConfigs {
+            production {
+                def store = new File(keys.storeFile)
+                storeFile(store.absolute ? store : new File(file(signingFile).parentFile, keys.storeFile))
+                storePassword keys.storePassword
+                keyAlias keys.keyAlias
+                keyPassword keys.keyPassword
+            }
+        }
+    }
+    packagingOptions.jniLibs.useLegacyPackaging = true
+    buildTypes {
+        debug { applicationIdSuffix '.qa' }
+        release {
+            minifyEnabled false
+            externalNativeBuild.cmake.arguments '-DCMAKE_BUILD_TYPE=Release'
+            if (signingFile) signingConfig signingConfigs.production
+        }
+    }
+    externalNativeBuild.cmake {
+        path file(app.cmake)
+        version(app.cmakeVersion ?: '3.22.1')
+        if (app.nativeBuildRoot) buildStagingDirectory file(app.nativeBuildRoot)
+    }
+    sourceSets.main {
+        manifest.srcFile(app.manifest ? file(app.manifest) : new File(root, 'android/AndroidManifest.xml'))
+        java.srcDir new File(root, 'android/java')
+        java.srcDir new File(sdl, 'android-project/app/src/main/java')
+        assets.srcDir runtimeAssets
+        if (app.assets) assets.srcDir file(app.assets)
+    }
+}
+tasks.named('preBuild').configure { dependsOn stage }

@@ -1,0 +1,18 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+// Engine build drivers generate this data in their build tree, after preparing
+// the host tools. Source paths in the descriptor are absolute.
+def descriptor = file(providers.gradleProperty('recompAppFile').get())
+def config = new groovy.json.JsonSlurper().parse(descriptor)
+for (key in ['namespace', 'applicationId', 'title', 'versionName', 'versionCode',
+             'target', 'sdlRoot', 'cmake']) {
+    if (!config[key]) throw new GradleException("Missing Android field: $key")
+}
+def output = file(providers.gradleProperty('recompOutput').get())
+layout.buildDirectory = new File(output, 'gradle')
+config.platformRoot = projectDir.parentFile
+config.nativeBuildRoot = new File(output, 'native')
+ext.recompApp = config
+apply from: 'application.gradle'

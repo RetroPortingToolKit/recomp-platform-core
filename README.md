@@ -1,2 +1,118 @@
-# recomp-platform-core
-Shared Android and Nintendo Switch homebrew platform support for native recompiler engines
+# Recomp platform cores
+
+One SDL2 host interface with two independently compiled targets, `recomp-android-core`
+and `recomp-switch-core`. The engine links `recomp::platform` and keeps its normal
+recomp-ui launcher, native renderer, audio, game loop, image validation, saves,
+mods and diagnostics. Neither library needs a game image to compile.
+
+## Engine integration
+
+On Android add the engine's SDL2 dependency first. On Switch use devkitPro's
+NintendoSwitch toolchain and SDL2 port.
+
+```cmake
+if(ANDROID OR NINTENDO_SWITCH)
+    add_subdirectory(external/recomp-platform-core)
+    target_link_libraries(runner PRIVATE recomp::platform)
+endif()
+if(NINTENDO_SWITCH)
+    recomp_switch_nro(runner "${GAME_TITLE}" "${GAME_AUTHOR}" "${GAME_VERSION}")
+endif()
+```
+
+1. Call `rp_init` on the SDL thread after video and controller initialization.
+   Keep host suspension separate from the player's pause state. The display
+   callback receives the initial mode and subsequent dock changes. Use
+   `rp_window_flags` for the window. On Switch start at 1280 by 720 handheld
+   or 1920 by 1080 docked. Let SDL handle later resize events.
+2. Check `rp_data_root()` for null before using it. The Switch backend captures
+   the launch directory, so initialize before changing directories. Keep
+   transactional writes in the engine's persistence path.
+3. Register `launcher_set_android_open_file_picker(rp_pick_file)` before opening
+   recomp-ui on Android. Validate the selected private copy through the normal
+   game or donor loader. The Switch backend returns -1 to request an in-app
+   browser. The launcher must provide that browser.
+4. Forward each SDL event to `rp_event`. Call `rp_poll` after pumping events
+   once per iteration, including in menus and while paused. Exit normally when
+   it returns false. The engine owns final save flush and shutdown.
+5. Set `rp_gameplay` true only while gameplay owns input. Clear it for menus.
+   Filter SDL device indices with `rp_controller_connected` before assigning
+   players. Keep physical controllers and keys on the normal input mapper.
+
+## Android
+
+Use the NDK, API 24 or newer, and the same SDL2 source for Java and native
+code. The activity loads c++_shared, SDL2 and the engine shared library in
+order. The engine exports SDL_main, starts its existing native launcher and
+includes precompiled game code. Prepare host tools and generated sources on
+the developer machine before running Gradle.
+
+An existing Android application module can set `ext.recompApp` and apply
+`android/application.gradle`. Set `platformRoot` to this checkout and
+`nativeBuildRoot` to the engine's native build directory. For the standalone
+project generate a JSON descriptor in the build tree and run Gradle 8.11.1
+with JDK 17.
+
+```sh
+gradle -p "$PLATFORM_ROOT/android" --project-cache-dir "$BUILD/project-cache" \
+  -PrecompAppFile="$BUILD/app.json" -PrecompOutput="$BUILD" assembleRelease
+```
+
+| Field | Purpose |
+| --- | --- |
+| namespace, applicationId | Java namespace and player package identity |
+| title, versionName, versionCode | Display name, version string and positive integer version |
+| target, cmake, sdlRoot | Native library base name, absolute CMakeLists.txt and SDL2 checkout paths |
+| arguments, abis | Optional arrays of CMake arguments and ABIs, default arm64-v8a |
+| assets, pad | Optional absolute paths to staged redistributable assets and control layout |
+| activity, manifest | Optional custom activity class and manifest path |
+| icon, orientation | Optional resource reference and Android orientation |
+
+Custom manifests should retain the application metadata from
+`android/AndroidManifest.xml` or override `getLibraries` and `padAsset`.
+To sign, supply `-PrecompSigningProperties` with an absolute path to a
+private properties file containing storeFile, storePassword, keyAlias and
+keyPassword. Otherwise assembly is unsigned. Keep engine release checks
+and the existing signing identity.
+
+The optional pad uses fractions of the safe area for positions. Width and
+height are multiples of a button. Give each button exactly one action.
+Keys go through SDL. Read combined masks via `rp_touch_buttons()`. An
+Android menu can call `nativeSlot(save)` for engines with a quick-slot callback.
+
+```json
+[
+  {"label":"A", "key":"KEYCODE_Z", "x":0.88, "y":0.8},
+  {"label":"B", "mask":1, "x":0.76, "y":0.8},
+  {"label":"Menu", "menu":true, "x":0.08, "y":0.1, "width":1.4},
+  {"label":"Pad", "toggle":true, "x":0.92, "y":0.1}
+]
+```
+
+## Switch homebrew
+
+Build the engine executable with devkitA64, libnx and SDL2.
+`recomp_switch_nro` creates the NACP and NRO through the SDK. Optional
+`ICON` and `ROMFS` arguments pass through to `nx_create_nro`.
+The engine supplies graphics initialization, a Switch-capable file browser
+and its platform-compatible save and execution paths.
+
+Stage the NRO and declared runtime directories into a fresh output folder
+with Python 3.9 or newer. The tool validates NRO metadata and writes
+`switch/<executable name>/`. Keep ROMs, saves, settings and private data out
+of the supplied runtime directories.
+
+```sh
+python switch/stage.py --nro "$BUILD/runner.nro" --assets "$BUILD/assets" \
+  --licenses "$BUILD/licenses" --output "$BUILD/sd"
+```
+
+## Sources and license
+
+Android document import and SDL key controls derive from
+[segagenesisrecomp](https://github.com/RetroPortingToolKit/segagenesisrecomp/tree/82fd9fae6ff0acd33cc60859b5962d83f40a56c2/platform/android).
+The touch and command paths follow the
+[SNES host](https://github.com/RetroPortingToolKit/snesrecomp/blob/6cbcf4ee7306ea3e97d1db6b15f6c92872c008d8/runner/src/desktop/android_host.c)
+and [F-Zero touch layout](https://github.com/mstan/FZeroSNESRecomp/tree/1857065052347e2a2f196c73864d8384ceb9e6e1/android).
+See [LICENSE](LICENSE) for the PolyForm Noncommercial terms. Keep engine
+and dependency notices in each distribution.
