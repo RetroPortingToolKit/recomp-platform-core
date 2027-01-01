@@ -227,3 +227,37 @@ also support CMake runtime dependency sets (3dollr), compiler redistributable
 staging in PowerShell (nesrecomp), and x64 MinGW stage validation with a separate
 re-resolution of the finished payload (smsggrecomp). Engine scripts own notices
 and any dynamically loaded libraries outside the executable's imports.
+
+## Destination policies
+
+On Linux use pack_appdir for an existing AppDir. It stages on the output
+filesystem and checks ELF identity and the SquashFS offset before publishing.
+The CLI refuses replacement. Explicit replacement keeps an old file until a
+verified successor is ready. Use embedded_runtime for architecture-specific
+loader notices, extract for the normalized x86-64 loader, or a verified
+standalone loader. build_squashfs preserves fixed timestamps, zstd options
+and bounded parallelism. Engine notice collection and final payload checks
+remain with the caller.
+
+For macOS, use write_bundle_info or --write-plist, then bundle_libraries or
+--relocate if linking non-system libraries. Use the CLI minimum of 11.0 for standard bundles. Pass the actual deployment
+target for builds with another minimum. When the linker alone specifies it,
+leave the optional Python minimum unset. Sign nested executables first.
+Use deep signing and strict verification by default. The PS1 bundle's symlinked
+mod resources require --shallow with --sign-existing. A pre-staged launcher
+can own its writable profile path and assets. SNES ships a loose directory
+with a command launcher and uses bundle_runtime.py for its libraries.
+
+For Android, use android_sdk to select one SDK and check the requested NDK,
+or Get-RecompAndroidSdk in PowerShell. Use host_cmake for the native tool
+version passed to Gradle. Keep the project's Gradle wrapper or pinned
+distribution, ABI list, signing credentials and game data with the caller.
+SDL2 apps can share the activity and JNI layer independently of the Gradle
+plugin version. An existing wrapper can include just the Java source tree.
+
+For Switch, pass the four results of switch_toolchain to switch.build.build_nro
+followed by the source, build directory, executable target and job count.
+Build host translators separately. Supply their paths and engine inputs in
+definitions using the returned path converter. The SDK handles NACP metadata
+and NRO construction. The SDL host owns applet events and the startup path.
+Keep game settings, browser choices and title notices with the engine.

@@ -10,6 +10,8 @@ Use stage_runtime_dlls.ps1 for the command-line interface. #>
 # needing objdump/dumpbin on PATH.
 # ---------------------------------------------------------------------------
 
+$script:RecompRuntimePolicy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'RuntimePolicy.json') -Raw | ConvertFrom-Json
+
 function Get-PeInfo {
   <#
     .SYNOPSIS
@@ -96,6 +98,7 @@ function Get-PeInfo {
     if ($nameRva -eq 0) { break }
     $name = Read-CString (Convert-RvaToOffset $nameRva)
     if ([string]::IsNullOrWhiteSpace($name)) { break }
+    if ($name -match '[:\\/]' -or $name -in @('.', '..')) { throw "Invalid PE import in ${Path}: $name" }
     $names.Add($name)
     if ($i -gt 4096) { break }   # malformed table guard
   }
@@ -113,15 +116,13 @@ function Test-SystemDll {
     .SYNOPSIS
     True when an import is provided by Windows itself and must NOT be shipped.
 
-    An import counts as OS-provided when it resolves under %SystemRoot%\System32
-    (or is an api-ms-win-* / ext-ms-* API set). Everything else - libiconv-2.dll,
-    libgcc_s_seh-1.dll, SDL3.dll, zlib1.dll - is ours to ship.
+    The target baseline and API sets belong to Windows. Never treat a CRT
+    installed on the build host as part of a clean player installation.
   #>
   param([Parameter(Mandatory = $true)][string]$Name)
 
-  $lower = $Name.ToLowerInvariant()
-  if ($lower.StartsWith('api-ms-win-') -or $lower.StartsWith('ext-ms-')) { return $true }
-
+  if ($Name -match $script:RecompRuntimePolicy.api -or $Name -match $script:RecompRuntimePolicy.system) { return $true }
+  if ($Name -match $script:RecompRuntimePolicy.redistributable) { return $false }
   $sys32 = Join-Path $env:SystemRoot 'System32'
   return (Test-Path -LiteralPath (Join-Path $sys32 $Name) -PathType Leaf)
 }
@@ -235,6 +236,25 @@ function Publish-RuntimeDll {
   }
 }
 
+function Get-RecompLoaderRoots($Files) {
+  $dirs = New-Object Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
+  foreach ($file in $Files) {
+    if ($file.Extension -eq '.exe') { [void]$dirs.Add($file.DirectoryName) }
+  }
+  return ,$dirs
+}
+
+function Get-RecompLoaderDirectory($Path, $StageDir, $Roots) {
+  # A nested helper executable needs its own DLLs. Plugins without their
+  # own executable use the nearest owning application directory.
+  $dir = [IO.Path]::GetDirectoryName($Path)
+  while ($dir -and $dir -ne $StageDir -and -not $Roots.Contains($dir)) {
+    $dir = [IO.Path]::GetDirectoryName($dir)
+  }
+  if ($dir) { return $dir }
+  return $StageDir
+}
+
 function Copy-RuntimeDllClosure {
   <#
     .SYNOPSIS
@@ -248,14 +268,12 @@ function Copy-RuntimeDllClosure {
   #>
   param(
     [Parameter(Mandatory = $true)][string]$StageDir,
-    [Parameter(Mandatory = $true)][string[]]$SearchDirs,
+    [AllowEmptyCollection()][string[]]$SearchDirs = @(),
     [string]$EntryPoint
   )
 
   $dirs = @($SearchDirs | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
-  if ($dirs.Count -eq 0) {
-    throw "Copy-RuntimeDllClosure: no usable search directory in: $($SearchDirs -join ', ')"
-  }
+  $StageDir = (Get-Item -LiteralPath $StageDir -ErrorAction Stop).FullName
 
   $seen = New-Object Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
   $queue = New-Object Collections.Generic.Queue[string]
@@ -263,8 +281,10 @@ function Copy-RuntimeDllClosure {
 
   # NB: Get-ChildItem -Include is silently ignored when the path is passed via
   # -LiteralPath (PowerShell 5.1), so filter on the extension explicitly.
-  foreach ($f in Get-StagedPeFile -StageDir $StageDir -EntryPoint $EntryPoint) {
-    [void]$seen.Add($f.Name)
+  $staged = @(Get-StagedPeFile -StageDir $StageDir -EntryPoint $EntryPoint)
+  $roots = Get-RecompLoaderRoots $staged
+  foreach ($f in $staged) {
+    [void]$seen.Add($f.FullName)
     $queue.Enqueue($f.FullName)
   }
   if ($queue.Count -eq 0) {
@@ -276,9 +296,10 @@ function Copy-RuntimeDllClosure {
     $pe = Get-PeInfo -Path $path
     if (-not $pe) { continue }
 
+    $loader = Get-RecompLoaderDirectory $path $StageDir $roots
     foreach ($dep in $pe.Imports) {
-      if ($seen.Contains($dep)) { continue }
-      if (Test-SystemDll -Name $dep) { [void]$seen.Add($dep); continue }
+      $destination = Join-Path $loader $dep
+      if ($seen.Contains($destination) -or (Test-SystemDll -Name $dep)) { continue }
 
       $source = $null
       foreach ($d in $dirs) {
@@ -292,13 +313,12 @@ function Copy-RuntimeDllClosure {
           '0xC000007B if the player has a 32-bit copy on PATH.')
       }
 
-      $destination = Join-Path $StageDir $dep
       if (-not [string]::Equals([IO.Path]::GetFullPath($source),
           [IO.Path]::GetFullPath($destination), [StringComparison]::OrdinalIgnoreCase)) {
         Publish-RuntimeDll -Source $source -Destination $destination
         $added.Add($dep)
       }
-      [void]$seen.Add($dep)
+      [void]$seen.Add($destination)
       $queue.Enqueue($destination)
     }
   }
@@ -327,13 +347,15 @@ function Assert-RuntimeDllClosure {
     [string]$EntryPoint
   )
 
+  $StageDir = (Get-Item -LiteralPath $StageDir -ErrorAction Stop).FullName
   $staged = @(Get-StagedPeFile -StageDir $StageDir -EntryPoint $EntryPoint)
+  $roots = Get-RecompLoaderRoots $staged
   if ($staged.Count -eq 0) {
     throw "Assert-RuntimeDllClosure: no .exe/.dll staged under $StageDir"
   }
 
   $present = New-Object Collections.Generic.HashSet[string] ([StringComparer]::OrdinalIgnoreCase)
-  foreach ($f in $staged) { [void]$present.Add($f.Name) }
+  foreach ($f in $staged) { [void]$present.Add($f.FullName) }
 
   $problems = New-Object Collections.Generic.List[string]
   foreach ($f in $staged) {
@@ -343,8 +365,9 @@ function Assert-RuntimeDllClosure {
     if ($pe.Machine -ne $ExpectedMachine) {
       $problems.Add("$($f.Name): machine $($pe.Machine), expected $ExpectedMachine")
     }
+    $loader = Get-RecompLoaderDirectory $f.FullName $StageDir $roots
     foreach ($dep in $pe.Imports) {
-      if ($present.Contains($dep)) { continue }
+      if ($present.Contains((Join-Path $loader $dep))) { continue }
       if (Test-SystemDll -Name $dep) { continue }
       $problems.Add("$($f.Name): imports '$dep', which is neither staged nor OS-provided")
     }

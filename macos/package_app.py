@@ -23,6 +23,15 @@ def bundle_info(name, identifier, executable, version, minimum=None):
     return info
 
 
+def write_bundle_info(app, name, identifier, executable, version, minimum=None, *, extra=None):
+    """Share plist escaping and version fields, preserving engine-specific keys."""
+    info = bundle_info(name, identifier, executable, version, minimum)
+    if extra:
+        info.update(extra)
+    with (Path(app) / "Contents/Info.plist").open("wb") as stream:
+        plistlib.dump(info, stream)
+
+
 def bundle_libraries(executable, frameworks, *, overwrite=True):
     subprocess.run(["dylibbundler", "-od" if overwrite else "-cd", "-b", "-x", executable,
                     "-d", frameworks, "-p", "@executable_path/../Frameworks"], check=True)
@@ -38,8 +47,6 @@ def bundle(args):
     name = app.stem
     if args.launcher and name.casefold() == binary.name.casefold():
         raise ValueError("Launcher and game must use distinct names")
-    info = bundle_info(name, args.identifier, name if args.launcher else binary.name,
-                       args.version, args.minimum)
     app.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=app.parent) as work:
         staged = Path(work) / app.name
@@ -63,8 +70,8 @@ def bundle(args):
                 shutil.copytree(item, target)
             else:
                 shutil.copy2(item, target)
-        with (contents / "Info.plist").open("wb") as stream:
-            plistlib.dump(info, stream)
+        write_bundle_info(staged, name, args.identifier, name if args.launcher else binary.name,
+                          args.version, args.minimum)
         bundle_libraries(executable, frameworks)
         sign_app(staged)
         staged.rename(app)
@@ -96,7 +103,12 @@ def create_disk_image(app, dmg):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path)
-    parser.add_argument("--sign-existing", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sign-existing", action="store_true")
+    mode.add_argument("--write-plist", action="store_true")
+    mode.add_argument("--relocate", action="store_true")
+    parser.add_argument("--name")
+    parser.add_argument("--executable")
     parser.add_argument("--shallow", action="store_true")
     parser.add_argument("--app", required=True, type=Path)
     parser.add_argument("--identifier")
@@ -106,7 +118,18 @@ if __name__ == "__main__":
     parser.add_argument("--resource", action="append", default=[], type=Path)
     parser.add_argument("--dmg", type=Path)
     args = parser.parse_args()
-    if args.sign_existing:
+    if args.shallow and not args.sign_existing:
+        parser.error("--shallow requires --sign-existing")
+    if args.write_plist:
+        if not (args.identifier and args.version and args.executable):
+            parser.error("--write-plist requires --identifier, --version and --executable")
+        write_bundle_info(args.app, args.name or args.app.stem, args.identifier,
+                          args.executable, args.version, args.minimum)
+    elif args.relocate:
+        if not args.binary:
+            parser.error("--relocate requires --binary")
+        bundle_libraries(args.binary, args.app / "Contents/Frameworks")
+    elif args.sign_existing:
         if args.dmg and args.dmg.exists():
             raise FileExistsError(args.dmg)
         if args.app.suffix != ".app" or not (args.app / "Contents/Info.plist").is_file():

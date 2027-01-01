@@ -1,7 +1,9 @@
 """Windows runtime staging, with a native PowerShell and a cross-build CMake path."""
 from __future__ import annotations
 
+from collections import deque
 import json
+from hashlib import sha256
 from pathlib import Path
 import re
 import shutil
@@ -9,17 +11,18 @@ import struct
 import subprocess
 
 WINDOWS = Path(__file__).resolve().parent / "windows"
+_POLICY = json.loads((WINDOWS / "RuntimePolicy.json").read_text(encoding="utf-8"))
 
 
 def pe_machine(path: Path) -> int:
-    with path.open('rb') as stream:
+    with Path(path).open('rb') as stream:
         header = stream.read(64)
         if header[:2] != b'MZ' or len(header) < 64:
             raise ValueError(f'Invalid PE runtime image: {path.name}')
         offset = struct.unpack_from('<I', header, 0x3C)[0]
         stream.seek(offset)
         pe = stream.read(6)
-    if pe[:4] != b'PE\0\0':
+    if len(pe) != 6 or pe[:4] != b'PE\0\0':
         raise ValueError(f'Invalid PE runtime image: {path.name}')
     return struct.unpack_from('<H', pe, 4)[0]
 
@@ -30,32 +33,30 @@ def windows_closure(stage: Path, cache: dict, runtime_dirs: list[Path]) -> None:
         objdump = shutil.which('x86_64-w64-mingw32-objdump') or shutil.which('objdump')
     if not objdump:
         raise ValueError('The Windows runtime closure requires MinGW objdump')
+    roots = list(map(Path, runtime_dirs))
     compiler = cache.get('CMAKE_C_COMPILER')
     if compiler:
-        runtime_dirs.append(Path(compiler).parent)
-    queue = sorted(p for p in stage.rglob('*') if p.suffix.lower() in ('.exe', '.dll'))
-    expected = pe_machine(next(p for p in queue if p.suffix.lower() == '.exe'))
-    if expected not in (0x8664, 0xAA64):
-        raise ValueError('Windows release target must be a supported 64-bit native image')
-    visited = set()
-    while queue:
-        path = queue.pop(0)
-        if path in visited:
+        roots.append(Path(compiler).parent)
+    groups = {}
+    expected = None
+    for binary in sorted(Path(stage).rglob('*')):
+        if binary.suffix.lower() not in ('.exe', '.dll') or not binary.is_file():
             continue
-        visited.add(path)
-        if pe_machine(path) != expected:
-            raise ValueError(f'Runtime architecture mismatch: {path.name}')
-        command = ['cmake', '-DRECOMP_RUNTIME_EXE=' + str(path),
-                   '-DRECOMP_RUNTIME_OBJDUMP=' + objdump,
-                   '-DRECOMP_RUNTIME_SEARCH_DIRS=' + ';'.join(str(p) for p in runtime_dirs)]
-        if path.suffix.lower() == '.dll':
-            command.append('-DRECOMP_RUNTIME_LIBRARY=' + str(path))
-        command += ['-P', str(WINDOWS / 'StageRuntime.cmake')]
-        subprocess.run(command, check=True)
-        queue += [p for p in stage.rglob('*.dll') if p not in visited and p not in queue]
-    for path in stage.rglob('*'):
-        if path.suffix.lower() in ('.exe', '.dll') and pe_machine(path) != expected:
-            raise ValueError(f'Runtime architecture mismatch: {path.name}')
+        machine = pe_machine(binary)
+        if machine not in (0x8664, 0xAA64) or expected not in (None, machine):
+            raise ValueError(f'Runtime architecture mismatch: {binary}')
+        expected = machine
+        groups.setdefault(binary.parent, []).append(binary)
+    if not any(p.suffix.lower() == '.exe' for files in groups.values() for p in files):
+        raise ValueError('Windows release stage has no executable')
+    # Each directory has its own loader context. Include explicitly loaded plugins
+    # even if none of the executables name them in their import table.
+    for files in groups.values():
+        subprocess.run(['cmake', '-DRECOMP_RUNTIME_EXE=' + str(files[0]),
+                        '-DRECOMP_RUNTIME_EXTRA=' + ';'.join(map(str, files[1:])),
+                        '-DRECOMP_RUNTIME_OBJDUMP=' + str(objdump),
+                        '-DRECOMP_RUNTIME_SEARCH_DIRS=' + ';'.join(map(str, roots)),
+                        '-P', str(WINDOWS / 'StageRuntime.cmake')], check=True)
 
 
 def stage_runtime(stage, search_dirs):
@@ -77,99 +78,151 @@ def imports(binary, objdump, *, encoding=None, stderr=None):
     return parse_imports(text)
 
 
+def _basename(name):
+    if not name or name in (".", "..") or any(c in name for c in ":\\/"):
+        raise ValueError(f"Invalid runtime basename: {name}")
+    return name.casefold()
+
+
 def parse_imports(text):
-    names = re.findall(r"^\s*DLL Name:\s*(.+?)\s*$", text, re.MULTILINE | re.IGNORECASE)
+    names = re.findall(r"^[ \t]*DLL Name:[ \t]*(.*?)[ \t]*\r?$", text, re.MULTILINE | re.IGNORECASE)
     for name in names:
-        if not name or any(char in name for char in "/\\:") or name in (".", ".."):
-            raise ValueError(f"Invalid PE import: {name}")
+        _basename(name)
     return names
 
 
-def stage_sdk_dlls(stage, bin_dir, seeds=()):
-    """Follow SDK-owned dependencies only. Leave OS and declared external DLLs to the engine."""
-    stage, bin_dir = Path(stage), Path(bin_dir)
-    for name in seeds:
-        shutil.copy2(bin_dir / name, stage / name)
-    pending = [*stage.glob("*.exe"), *stage.glob("*.dll")]
-    seen = set()
+def is_system_dll(name, system32=None):
+    """Use the target baseline when cross-building. Never borrow an installed CRT."""
+    key = _basename(name)
+    if re.match(_POLICY["api"], key) or re.match(_POLICY["system"], key):
+        return True
+    if re.match(_POLICY["redistributable"], key):
+        return False
+    return system32 is not None and (Path(system32) / name).is_file()
+
+
+def _walk_imports(binaries, reader, resolve, *, stage=None, expected=None):
+    """Traverse what was actually staged, once per loader directory and DLL name."""
+    pending = deque(map(Path, binaries))
+    seen, visited, machines = set(), set(), {}
     while pending:
-        binary = pending.pop()
-        key = binary.name.casefold()
-        if key in seen:
+        binary = pending.popleft()
+        if binary in visited:
             continue
-        seen.add(key)
-        for name in imports(binary, bin_dir / "objdump.exe"):
-            local, source = stage / name, bin_dir / name
-            if not local.exists() and source.is_file():
-                shutil.copy2(source, local)
-            if local.is_file():
-                pending.append(local)
-
-def stage_runtime_files(stage, files):
-    """Stage explicit runtime basenames without replacing earlier payloads."""
-    stage = Path(stage)
-    for name, source in files.items():
-        target = stage / name
-        if not name or Path(name).name != name or name in (".", "..") or any(c in name for c in ":\\/"):
-            raise ValueError(f"Invalid runtime basename: {name}")
-        if target.exists() or target.is_symlink():
-            raise FileExistsError(target)
-        shutil.copy2(source, target)
-
-
-def stage_sdk_imports(binaries, bin_dir, *, objdump=None, copy_file=shutil.copy2):
-    """Follow SDK imports per executable directory, preferring SDK redistributables."""
-    bin_dir = Path(bin_dir)
-    pending, seen = list(map(Path, binaries)), set()
-    while pending:
-        binary = pending.pop()
-        for name in imports(binary, objdump or bin_dir / "objdump.exe"):
-            key = binary.parent, name.casefold()
+        visited.add(binary)
+        target = stage if stage is not None else binary.parent
+        machine = pe_machine(binary)
+        if machine != machines.setdefault(target, expected if expected is not None else machine):
+            raise ValueError(f"Runtime architecture mismatch: {binary}")
+        for name in reader(binary):
+            key = target, _basename(name)
             if key in seen:
                 continue
+            dependency = resolve(binary, name, target)
             seen.add(key)
-            source = bin_dir / name
-            if source.is_file():
-                target = binary.parent / name
-                copy_file(source, target)
-                pending.append(target)
+            if dependency is not None:
+                pending.append(dependency)
+
+
+def _digest(path):
+    digest = sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.digest()
+
+
+def _copy_runtime(source, target, copy_file=shutil.copy2):
+    if target.is_symlink():
+        raise ValueError(f"Refusing linked runtime destination: {target}")
+    if source.resolve() != target.resolve() and (
+            not target.is_file() or _digest(source) != _digest(target)):
+        copy_file(source, target)
+
+
+def stage_runtime_files(stage, files):
+    """Preflight all explicit inputs before adding any file to the stage."""
+    stage, seen = Path(stage), set()
+    for name, source in files.items():
+        key = _basename(name)
+        target = stage / name
+        if key in seen or target.exists() or target.is_symlink():
+            raise FileExistsError(target)
+        if not Path(source).is_file():
+            raise FileNotFoundError(source)
+        seen.add(key)
+    for name, source in files.items():
+        shutil.copy2(source, stage / name)
+
+
+def stage_sdk_dlls(stage, bin_dir, seeds=()):
+    """Prefer existing local files. Named seeds come from the selected SDK."""
+    stage, bin_dir = Path(stage), Path(bin_dir)
+    for name in seeds:
+        _basename(name)
+        _copy_runtime(bin_dir / name, stage / name)
+    binaries = (p for p in stage.iterdir() if p.is_file() and p.suffix.lower() in (".exe", ".dll"))
+    stage_sdk_imports(binaries, bin_dir, local_first=True)
+
+
+def stage_sdk_imports(binaries, bin_dir, *, objdump=None, copy_file=shutil.copy2, local_first=False):
+    """Follow SDK imports per loader directory. Engines own non-SDK dependencies."""
+    bin_dir = Path(bin_dir)
+    tool = objdump or bin_dir / "objdump.exe"
+
+    def resolve(binary, name, directory):
+        if is_system_dll(name):
+            return None
+        target, source = directory / name, bin_dir / name
+        if target.is_symlink():
+            raise ValueError(f"Refusing linked runtime destination: {target}")
+        if local_first and target.is_file():
+            return target
+        if source.is_file():
+            _copy_runtime(source, target, copy_file)
+            return target
+
+    _walk_imports(binaries, lambda path: imports(path, tool), resolve)
 
 
 def pe_import_names(path, tool, env=None):
     raw = subprocess.check_output([str(tool), '--coff-imports', str(path)], text=True, env=env)
     found = sorted(set(re.findall(r'^  Name: (.+)$', raw, re.M)))
-    if not (bool(found)):
+    if not found:
         raise ValueError(f'Cannot decode PE imports: {path}')
     return found
 
 
 def redistributable_files(binaries, tool, vs_root, env=None):
     """Resolve actual MSVC imports from the installed redistributable toolchain."""
-    if not (vs_root is not None):
+    if vs_root is None:
         raise ValueError('Supply --vs-root or use a Visual Studio developer terminal to stage the runtime')
     redist = Path(vs_root) / 'VC/Redist/MSVC'
     versions = [path for path in redist.iterdir() if path.is_dir() and re.fullmatch(r'\d+(?:\.\d+)+', path.name)]
-    if not (bool(versions)):
+    if not versions:
         raise ValueError('Installed Visual Studio redistributables were not found')
     version = max(versions, key=lambda path: tuple(map(int, path.name.split('.'))))
     candidates = {}
     for path in (version / 'x64').glob('Microsoft.VC*.CRT/*.dll'):
         name = path.name.casefold()
-        if not (name not in candidates):
+        if name in candidates:
             raise ValueError(f'Ambiguous installed runtime dependency: {path.name}')
         candidates[name] = path
-    if not (bool(candidates)):
+    if not candidates:
         raise ValueError('Installed x64 Visual Studio CRT redistributables were not found')
-    pending, required = list(map(Path, binaries)), {}
-    while pending:
-        for name in pe_import_names(pending.pop(), tool, env):
-            folded = name.casefold()
-            if folded in candidates and folded not in required:
-                required[folded] = candidates[folded]
-                pending.append(candidates[folded])
-            elif folded.startswith(('msvcp', 'vcruntime', 'concrt', 'vccorlib')) or folded == 'ucrtbased.dll':
-                if not (folded in candidates):
-                    raise ValueError(f'Runtime import has no installed redistributable: {name}')
+    required = {}
+
+    def resolve(binary, name, directory):
+        key = name.casefold()
+        if key in candidates:
+            required[key] = candidates[key]
+            return candidates[key]
+        if key != 'msvcp_win.dll' and (
+                key.startswith(('msvcp', 'vcruntime', 'concrt', 'vccorlib')) or key == 'ucrtbased.dll'):
+            raise ValueError(f'Runtime import has no installed redistributable: {name}')
+
+    _walk_imports(binaries, lambda path: pe_import_names(path, tool, env), resolve,
+                  stage=version, expected=0x8664)
     return required
 
 
@@ -181,27 +234,25 @@ def stage_import_closure(binaries, stage, objdump, directories, *, allowed=None,
     """
     stage = Path(stage)
     directories = tuple(map(Path, directories))
-    pending, seen, copied = list(map(Path, binaries)), set(), set()
     if allowed is None and system32 is None:
         raise ValueError("Provide the system directory or the set of managed runtime DLLs")
-    while pending:
-        binary = pending.pop()
-        for name in imports(binary, objdump):
-            key = name.casefold()
-            if key in seen or (allowed is not None and key not in allowed):
-                continue
-            seen.add(key)
-            source = next((folder / name for folder in directories if (folder / name).is_file()), None)
-            if source is None:
-                if allowed is None and (key.startswith(("api-ms-", "ext-ms-")) or (Path(system32) / name).is_file()):
-                    continue
-                raise ValueError(f"Missing runtime dependency: {name}")
-            destination = stage / name
-            if destination.is_symlink():
-                raise ValueError(f"Refusing linked runtime destination: {name}")
-            if source.resolve() != destination.resolve() and (
-                    not destination.is_file() or source.read_bytes() != destination.read_bytes()):
-                shutil.copy2(source, destination)
-            copied.add(name)
-            pending.append(destination)
+    managed = None if allowed is None else {_basename(name) for name in allowed}
+    copied = set()
+
+    def resolve(binary, name, directory):
+        if managed is None and is_system_dll(name):
+            return None
+        if managed is not None and name.casefold() not in managed:
+            return None
+        source = next((folder / name for folder in directories if (folder / name).is_file()), None)
+        if source is None:
+            if managed is None and is_system_dll(name, system32):
+                return None
+            raise ValueError(f"Missing runtime dependency: {name} required by {binary.name}")
+        destination = directory / name
+        _copy_runtime(source, destination)
+        copied.add(name)
+        return destination
+
+    _walk_imports(binaries, lambda path: imports(path, objdump), resolve, stage=stage)
     return copied
