@@ -102,6 +102,25 @@ def package(cache, appdir, output, runtime=None, no_appstream=False, processors=
     output.chmod(0o755)
 
 
+def build_squashfs(root, partial, loader, scratch):
+    """Compose a deterministic zstd AppImage from a checked AppDir and pinned runtime."""
+    packer = shutil.which("mksquashfs")
+    if not packer:
+        raise ValueError("Install mksquashfs (squashfs-tools) to write an AppImage")
+    partial, loader = Path(partial), Path(loader)
+    image = Path(scratch) / 'image.squashfs'
+    # Fixed owner and times: the same stage gives the same file.
+    subprocess.run([packer, str(root), str(image), '-root-owned', '-noappend', '-no-progress', '-quiet', '-no-xattrs',
+                    '-comp', 'zstd', '-Xcompression-level', '19', '-b', '256K', '-mkfs-time', '0', '-all-time', '0',
+                    '-processors', str(min(4, os.cpu_count() or 1))], check=True,
+                   env={key: value for key, value in os.environ.items() if key != 'SOURCE_DATE_EPOCH'})
+    with partial.open('wb') as stream:
+        for part in (loader, image):
+            with part.open('rb') as source:
+                shutil.copyfileobj(source, stream, 1 << 20)
+    partial.chmod(0o755)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", required=True, type=Path)

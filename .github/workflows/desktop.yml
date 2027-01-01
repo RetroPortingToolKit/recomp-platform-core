@@ -14,10 +14,12 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Package the distribution's jq with linuxdeploy
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y jq desktop-file-utils adwaita-icon-theme
+          sudo apt-get install -y squashfs-tools jq desktop-file-utils adwaita-icon-theme
           icon=$(find /usr/share/icons/Adwaita -name application-x-executable.png -print -quit)
           cp "$icon" jq.png
           printf '%s\n' '[Desktop Entry]' Type=Application Name=jq Exec=jq Icon=jq 'Categories=Utility;' > jq.desktop
@@ -30,10 +32,19 @@ jobs:
             --runtime runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
             2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d AppDir separate.AppImage
           ./separate.AppImage --appimage-extract-and-run --version
+          python3 - <<'PY'
+          from pathlib import Path
+          from linux.appimage import build_squashfs
+          build_squashfs(Path("AppDir"), Path("fixed.AppImage"),
+                         Path("appimage tools/runtime-x86_64"), Path("."))
+          PY
+          ./fixed.AppImage --appimage-extract-and-run --version
   macos:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - name: Package and sign Homebrew jq as an app and a portable folder
         run: |
           brew install jq dylibbundler
@@ -48,6 +59,9 @@ jobs:
           python3 macos/package_app.py --binary "$binary" --app "Launcher.app" \
             --identifier org.example.launcher --version 1.0 --launcher launcher
           python3 macos/package_app.py --sign-existing --app Launcher.app
+          Launcher.app/Contents/MacOS/Launcher --version
+          python3 macos/package_app.py --sign-existing --app Launcher.app --shallow \
+            --binary "Launcher.app/Contents/MacOS/$(basename "$binary")"
           Launcher.app/Contents/MacOS/Launcher --version
           mkdir stage
           cp "$binary" stage/jq

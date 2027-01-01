@@ -198,3 +198,25 @@ writes mapped files followed by generated text or bytes.
 Linux deploy accepts repeated --library paths alongside or in place of
 --executable. Pass --processors N to pack to bound SquashFS parallelism.
 For a pre-staged Mac app use --sign-existing --app PATH with optional --dmg.
+
+## Build dependencies
+
+Run `git submodule update --init --recursive` after changing the platform pin.
+Compiler selection now lives in the pinned [toolchain core](https://github.com/RetroPortingToolKit/recomp-toolchain-core).
+The existing Python and PowerShell imports forward to that checkout.
+Archive-only builds do not need a local compiler.
+
+* Include windows/Runtime.cmake and call `recomp_copy_runtime_files(target files...)`
+  with declared DLL paths or CMake generator expressions. For a custom destination use
+  `recomp_runtime_copy_command(out_var destination files...)` in a VERBATIM custom command.
+* In recomp_windows, stage_runtime_files accepts a basename-to-path mapping.
+  stage_sdk_imports stages SDK-first dependencies beside each input executable.
+  redistributable_files resolves MSVC x64 dependencies through LLVM and the installed CRT.
+* Pass -IncludeEmptyDirectories to New-VerifiedReleaseArchive to retain empty folders.
+* linux.appimage.build_squashfs supports a pinned loader and fixed-time zstd packaging.
+  macos.package_app.bundle_info is shared by engines which stage their own app directories.
+  With --sign-existing, --binary signs a nested executable first. Use --shallow only
+  for layouts which require top-level signing and non-strict deep verification.
+
+SDK staging and deterministic SquashFS packaging derive from pspllr, MSVC
+redistributable selection from ps2llr and shallow signing from psxrecomp.

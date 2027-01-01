@@ -1,8 +1,16 @@
+function Get-RecompEmptyDirectories([string]$Stage) {
+    foreach ($dir in Get-ChildItem -LiteralPath $Stage -Directory -Recurse | Sort-Object FullName) {
+        if (!(Get-ChildItem -LiteralPath $dir.FullName -Force | Select-Object -First 1)) {
+            (Get-StageRelativePath $Stage $dir.FullName) + '/'
+        }
+    }
+}
+
 function Get-StageRelativePath([string]$stage, [string]$path) {
   return $path.Substring($stage.Length).TrimStart('\', '/').Replace('\', '/')
 }
 
-function Assert-ReleaseArchive([string]$zip, [string]$stage) {
+function Assert-ReleaseArchive([string]$zip, [string]$stage, [switch]$IncludeEmptyDirectories) {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $expected = @{}
   foreach ($file in Get-ChildItem -LiteralPath $stage -Recurse -File) {
@@ -10,6 +18,9 @@ function Assert-ReleaseArchive([string]$zip, [string]$stage) {
     $expected[$relative] = $file.FullName
   }
 
+  if ($IncludeEmptyDirectories) {
+    foreach ($name in Get-RecompEmptyDirectories $stage) { $expected[$name] = $null }
+  }
   $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
   try {
     $seen = @{}
@@ -18,7 +29,6 @@ function Assert-ReleaseArchive([string]$zip, [string]$stage) {
         throw "release archive contains a non-portable Windows path: $($entry.FullName)"
       }
       $relative = $entry.FullName
-      if ([string]::IsNullOrEmpty($entry.Name)) { continue }
       if ($relative.StartsWith('/') -or $relative -match '(^|/)\.\.(/|$)') {
         throw "release archive contains unsafe path: $relative"
       }
@@ -30,6 +40,10 @@ function Assert-ReleaseArchive([string]$zip, [string]$stage) {
         throw "release archive contains unstaged payload: $relative"
       }
 
+      if ([string]::IsNullOrEmpty($entry.Name)) {
+        if ($entry.Length -ne 0) { throw "Nonempty directory record: $relative" }
+        continue
+      }
       $sha = [System.Security.Cryptography.SHA256]::Create()
       $stream = $entry.Open()
       try {
@@ -53,7 +67,7 @@ function Assert-ReleaseArchive([string]$zip, [string]$stage) {
 }
 
 
-function New-VerifiedReleaseArchive([string]$Stage, [string]$Zip) {
+function New-VerifiedReleaseArchive([string]$Stage, [string]$Zip, [switch]$IncludeEmptyDirectories) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $full = [IO.Path]::GetFullPath($Stage).TrimEnd('\') + '\'
@@ -61,12 +75,15 @@ function New-VerifiedReleaseArchive([string]$Stage, [string]$Zip) {
     try {
         $archive = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
         try {
+            if ($IncludeEmptyDirectories) {
+                foreach ($name in Get-RecompEmptyDirectories $Stage) { [void]$archive.CreateEntry($name) }
+            }
             foreach ($file in Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName) {
                 $relative = Get-StageRelativePath $Stage $file.FullName
                 [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file.FullName,$relative,[IO.Compression.CompressionLevel]::Optimal) | Out-Null
             }
         } finally { $archive.Dispose() }
-        Assert-ReleaseArchive $temporary $Stage
+        Assert-ReleaseArchive $temporary $Stage -IncludeEmptyDirectories:$IncludeEmptyDirectories
         if (Test-Path -LiteralPath $Zip) { [IO.File]::Replace($temporary,$Zip,[NullString]::Value) }
         else { [IO.File]::Move($temporary,$Zip) }
     } finally {
