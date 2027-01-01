@@ -9,6 +9,11 @@ import urllib.request
 import hashlib
 from pathlib import Path
 import struct
+import sys
+
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from recomp_build import job_count
 
 
 def extract(source, expected, size):
@@ -110,9 +115,8 @@ def pack_command(packer, loader, appdir, output, *, no_appstream=False, processo
     command.extend(["--runtime-file", loader])
     if no_appstream:
         command.append("--no-appstream")
-    if processors is not None:
-        if processors < 1:
-            raise ValueError("Processor count must be positive")
+    if processors is not None or os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL"):
+        processors = job_count(processors)
         command.extend(["--mksquashfs-opt", "-processors", "--mksquashfs-opt", str(processors)])
     return [*command, appdir.resolve(), output.resolve()]
 
@@ -195,7 +199,7 @@ def package(cache, appdir, output, runtime=None, no_appstream=False, processors=
                     env={**os.environ, "ARCH": "x86_64"})
 
 
-def build_squashfs(root, partial, loader, scratch):
+def build_squashfs(root, partial, loader, scratch, *, processors=None):
     """Compose a deterministic zstd AppImage from a checked AppDir and pinned runtime."""
     packer = shutil.which("mksquashfs")
     if not packer:
@@ -205,7 +209,7 @@ def build_squashfs(root, partial, loader, scratch):
     # Fixed owner and times: the same stage gives the same file.
     subprocess.run([packer, str(root), str(image), '-root-owned', '-noappend', '-no-progress', '-quiet', '-no-xattrs',
                     '-comp', 'zstd', '-Xcompression-level', '19', '-b', '256K', '-mkfs-time', '0', '-all-time', '0',
-                    '-processors', str(min(4, os.cpu_count() or 1))], check=True,
+                    '-processors', str(min(4, os.cpu_count() or 1, job_count(processors, default=4)))], check=True,
                    env={key: value for key, value in os.environ.items() if key != 'SOURCE_DATE_EPOCH'})
     with partial.open('wb') as stream:
         for part in (loader, image):
