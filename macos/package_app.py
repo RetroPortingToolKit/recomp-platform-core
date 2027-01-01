@@ -23,6 +23,11 @@ def bundle_info(name, identifier, executable, version, minimum=None):
     return info
 
 
+def bundle_libraries(executable, frameworks, *, overwrite=True):
+    subprocess.run(["dylibbundler", "-od" if overwrite else "-cd", "-b", "-x", executable,
+                    "-d", frameworks, "-p", "@executable_path/../Frameworks"], check=True)
+
+
 def bundle(args):
     binary = args.binary.resolve(strict=True)
     app = args.app.resolve()
@@ -60,8 +65,7 @@ def bundle(args):
                 shutil.copy2(item, target)
         with (contents / "Info.plist").open("wb") as stream:
             plistlib.dump(info, stream)
-        subprocess.run(["dylibbundler", "-od", "-b", "-x", executable,
-                        "-d", frameworks, "-p", "@executable_path/../Frameworks"], check=True)
+        bundle_libraries(executable, frameworks)
         sign_app(staged)
         staged.rename(app)
     create_disk_image(app, args.dmg)

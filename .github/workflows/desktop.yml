@@ -33,10 +33,11 @@ jobs:
             2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d AppDir separate.AppImage
           ./separate.AppImage --appimage-extract-and-run --version
           python3 - <<'PY'
+          import os
           from pathlib import Path
           from linux.appimage import build_squashfs
           build_squashfs(Path("AppDir"), Path("fixed.AppImage"),
-                         Path("appimage tools/runtime-x86_64"), Path("."))
+                         Path(os.environ["RUNNER_TEMP"]) / "appimage tools/runtime-x86_64", Path("."))
           PY
           ./fixed.AppImage --appimage-extract-and-run --version
   macos:

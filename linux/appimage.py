@@ -75,6 +75,47 @@ def fetch(cache, spec):
     return path.resolve()
 
 
+def embedded_runtime(tool, output):
+    """Keep the original type-2 runtime bytes for architectures with pinned notices."""
+    offset = int(subprocess.check_output([tool, "--appimage-offset"], text=True).strip())
+    if not 4096 <= offset < tool.stat().st_size:
+        raise ValueError("Invalid AppImage build-tool runtime")
+    with tool.open("rb") as source:
+        prefix = source.read(offset)
+    if not prefix.startswith(b"\x7fELF"):
+        raise ValueError("Invalid AppImage build-tool runtime")
+    output.write_bytes(prefix)
+    return output
+
+
+def deploy_command(tool, appdir, executables=(), libraries=(), desktop=None, icon=None):
+    cmd = [tool, "--appimage-extract-and-run", "--appdir", appdir.resolve()]
+    for binary in executables:
+        cmd.extend(["--executable", binary.resolve()])
+    for library in libraries:
+        cmd.extend(["--library", library.absolute()])
+    if desktop:
+        cmd.extend(["--desktop-file", desktop.resolve()])
+    if icon:
+        cmd.extend(["--icon-file", icon.resolve()])
+    return cmd
+
+
+def pack_command(packer, loader, appdir, output, *, no_appstream=False, processors=None,
+                 extract_flag=True):
+    command = [packer]
+    if extract_flag:
+        command.append("--appimage-extract-and-run")
+    command.extend(["--runtime-file", loader])
+    if no_appstream:
+        command.append("--no-appstream")
+    if processors is not None:
+        if processors < 1:
+            raise ValueError("Processor count must be positive")
+        command.extend(["--mksquashfs-opt", "-processors", "--mksquashfs-opt", str(processors)])
+    return [*command, appdir.resolve(), output.resolve()]
+
+
 def package(cache, appdir, output, runtime=None, no_appstream=False, processors=None):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -90,14 +131,9 @@ def package(cache, appdir, output, runtime=None, no_appstream=False, processors=
             size = int(subprocess.check_output([packer, "--appimage-offset"], text=True))
             loader = Path(folder) / "runtime-x86_64"
             loader.write_bytes(extract(packer, APPIMAGETOOL[2], size))
-        command = [packer, "--appimage-extract-and-run", "--runtime-file", loader]
-        if no_appstream:
-            command.append("--no-appstream")
-        if processors is not None:
-            if processors < 1:
-                raise ValueError("Processor count must be positive")
-            command.extend(["--mksquashfs-opt", "-processors", "--mksquashfs-opt", str(processors)])
-        subprocess.run([*command, appdir.resolve(), output.resolve()],
+        command = pack_command(packer, loader, appdir, output, no_appstream=no_appstream,
+                               processors=processors)
+        subprocess.run(command,
                        env={**os.environ, "ARCH": "x86_64"}, check=True)
     output.chmod(0o755)
 
@@ -141,16 +177,8 @@ def main():
     if args.action == "deploy":
         if not args.executable and not args.library:
             parser.error("deploy requires --executable or --library")
-        cmd = [fetch(args.cache, LINUXDEPLOY), "--appimage-extract-and-run",
-               "--appdir", args.appdir.resolve()]
-        for binary in args.executable:
-            cmd.extend(["--executable", binary.resolve()])
-        for library in args.library:
-            cmd.extend(["--library", library.absolute()])
-        if args.desktop_file:
-            cmd.extend(["--desktop-file", args.desktop_file.resolve()])
-        if args.icon_file:
-            cmd.extend(["--icon-file", args.icon_file.resolve()])
+        cmd = deploy_command(fetch(args.cache, LINUXDEPLOY), args.appdir, args.executable,
+                             args.library, args.desktop_file, args.icon_file)
         subprocess.run(cmd, check=True)
     else:
         package(args.cache, args.appdir, args.output, args.runtime, args.no_appstream, args.processors)
