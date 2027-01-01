@@ -183,3 +183,18 @@ All helpers run on the developer host.
 Compiler cache handling and CMake dependency staging originate in
 segagenesisrecomp. Native PE staging comes from snesrecomp, and SDK
 dependency discovery comes from gbarecomp. All three use the same license.
+
+For an existing child environment, use `recomp_toolchain.prepend_path(env, *directories)`.
+PowerShell builds can source windows/Toolchain.ps1 for Find-RecompMinGW
+and Get-RecompCompilerArgs. Source windows/Archive.ps1 for verified
+replacement of an existing release ZIP via New-VerifiedReleaseArchive.
+These PowerShell functions derive from nesrecomp.
+
+Use `write_entries(output, entries)` for an ordered mapping or stream of
+(archive name, file path or bytes) pairs. A custom info_factory receives
+the archive name and source. `write_mapped_zip(output, files, extras)`
+writes mapped files followed by generated text or bytes.
+
+Linux deploy accepts repeated --library paths alongside or in place of
+--executable. Pass --processors N to pack to bound SquashFS parallelism.
+For a pre-staged Mac app use --sign-existing --app PATH with optional --dmg.

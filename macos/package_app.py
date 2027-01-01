@@ -55,28 +55,51 @@ def bundle(args):
             plistlib.dump(info, stream)
         subprocess.run(["dylibbundler", "-od", "-b", "-x", executable,
                         "-d", frameworks, "-p", "@executable_path/../Frameworks"], check=True)
-        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", staged], check=True)
-        subprocess.run(["codesign", "--verify", "--deep", "--strict", staged], check=True)
+        sign_app(staged)
         staged.rename(app)
-    if args.dmg:
-        args.dmg.parent.mkdir(parents=True, exist_ok=True)
+    create_disk_image(app, args.dmg)
+
+
+def sign_app(app, binaries=()):
+    for binary in binaries:
+        subprocess.run(["codesign", "--force", "--sign", "-", binary], check=True)
+    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+
+
+def create_disk_image(app, dmg):
+    name = app.stem
+    if dmg:
+        dmg.parent.mkdir(parents=True, exist_ok=True)
         if shutil.which("create-dmg"):
             result = subprocess.run(["create-dmg", "--volname", name, "--app-drop-link",
-                                     "420", "180", args.dmg, app])
+                                     "420", "180", dmg, app])
             if result.returncode == 0:
                 return
         subprocess.run(["hdiutil", "create", "-volname", name, "-srcfolder", app,
-                        "-ov", "-format", "UDZO", args.dmg], check=True)
+                        "-ov", "-format", "UDZO", dmg], check=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--sign-existing", action="store_true")
     parser.add_argument("--app", required=True, type=Path)
-    parser.add_argument("--identifier", required=True)
-    parser.add_argument("--version", required=True)
+    parser.add_argument("--identifier")
+    parser.add_argument("--version")
     parser.add_argument("--minimum", default="11.0")
     parser.add_argument("--launcher", type=Path)
     parser.add_argument("--resource", action="append", default=[], type=Path)
     parser.add_argument("--dmg", type=Path)
-    bundle(parser.parse_args())
+    args = parser.parse_args()
+    if args.sign_existing:
+        if args.dmg and args.dmg.exists():
+            raise FileExistsError(args.dmg)
+        if args.app.suffix != ".app" or not (args.app / "Contents/Info.plist").is_file():
+            parser.error("Expected a staged .app bundle")
+        sign_app(args.app)
+        create_disk_image(args.app, args.dmg)
+    elif args.binary and args.identifier and args.version:
+        bundle(args)
+    else:
+        parser.error("Supply --binary, --identifier and --version or --sign-existing")
