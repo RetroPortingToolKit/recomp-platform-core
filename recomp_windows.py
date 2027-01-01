@@ -71,12 +71,17 @@ def stage_runtime(stage, search_dirs):
     ], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def imports(binary, objdump):
-    text = subprocess.check_output([str(objdump), "-p", str(binary)], text=True, errors="replace")
-    names = re.findall(r"^\s*DLL Name:\s*(.+?)\s*$", text, re.MULTILINE)
+def imports(binary, objdump, *, encoding=None, stderr=None):
+    text = subprocess.check_output([str(objdump), "-p", str(binary)], text=True, errors="replace",
+                                   encoding=encoding, stderr=stderr)
+    return parse_imports(text)
+
+
+def parse_imports(text):
+    names = re.findall(r"^\s*DLL Name:\s*(.+?)\s*$", text, re.MULTILINE | re.IGNORECASE)
     for name in names:
         if not name or any(char in name for char in "/\\:") or name in (".", ".."):
-            raise ValueError(f"Invalid import in {binary}: {name}")
+            raise ValueError(f"Invalid PE import: {name}")
     return names
 
 
@@ -99,3 +104,70 @@ def stage_sdk_dlls(stage, bin_dir, seeds=()):
                 shutil.copy2(source, local)
             if local.is_file():
                 pending.append(local)
+
+def stage_runtime_files(stage, files):
+    """Stage explicit runtime basenames without replacing earlier payloads."""
+    stage = Path(stage)
+    for name, source in files.items():
+        target = stage / name
+        if not name or Path(name).name != name or name in (".", "..") or any(c in name for c in ":\\/"):
+            raise ValueError(f"Invalid runtime basename: {name}")
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(target)
+        shutil.copy2(source, target)
+
+
+def stage_sdk_imports(binaries, bin_dir, *, objdump=None, copy_file=shutil.copy2):
+    """Follow SDK imports per executable directory, preferring SDK redistributables."""
+    bin_dir = Path(bin_dir)
+    pending, seen = list(map(Path, binaries)), set()
+    while pending:
+        binary = pending.pop()
+        for name in imports(binary, objdump or bin_dir / "objdump.exe"):
+            key = binary.parent, name.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            source = bin_dir / name
+            if source.is_file():
+                target = binary.parent / name
+                copy_file(source, target)
+                pending.append(target)
+
+
+def pe_import_names(path, tool, env=None):
+    raw = subprocess.check_output([str(tool), '--coff-imports', str(path)], text=True, env=env)
+    found = sorted(set(re.findall(r'^  Name: (.+)$', raw, re.M)))
+    if not (bool(found)):
+        raise ValueError(f'Cannot decode PE imports: {path}')
+    return found
+
+
+def redistributable_files(binaries, tool, vs_root, env=None):
+    """Resolve actual MSVC imports from the installed redistributable toolchain."""
+    if not (vs_root is not None):
+        raise ValueError('Supply --vs-root or use a Visual Studio developer terminal to stage the runtime')
+    redist = Path(vs_root) / 'VC/Redist/MSVC'
+    versions = [path for path in redist.iterdir() if path.is_dir() and re.fullmatch(r'\d+(?:\.\d+)+', path.name)]
+    if not (bool(versions)):
+        raise ValueError('Installed Visual Studio redistributables were not found')
+    version = max(versions, key=lambda path: tuple(map(int, path.name.split('.'))))
+    candidates = {}
+    for path in (version / 'x64').glob('Microsoft.VC*.CRT/*.dll'):
+        name = path.name.casefold()
+        if not (name not in candidates):
+            raise ValueError(f'Ambiguous installed runtime dependency: {path.name}')
+        candidates[name] = path
+    if not (bool(candidates)):
+        raise ValueError('Installed x64 Visual Studio CRT redistributables were not found')
+    pending, required = list(map(Path, binaries)), {}
+    while pending:
+        for name in pe_import_names(pending.pop(), tool, env):
+            folded = name.casefold()
+            if folded in candidates and folded not in required:
+                required[folded] = candidates[folded]
+                pending.append(candidates[folded])
+            elif folded.startswith(('msvcp', 'vcruntime', 'concrt', 'vccorlib')) or folded == 'ucrtbased.dll':
+                if not (folded in candidates):
+                    raise ValueError(f'Runtime import has no installed redistributable: {name}')
+    return required

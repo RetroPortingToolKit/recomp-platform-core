@@ -7,6 +7,27 @@ import subprocess
 import tempfile
 
 
+def bundle_info(name, identifier, executable, version, minimum=None):
+    info = {
+        "CFBundleName": name,
+        "CFBundleDisplayName": name,
+        "CFBundleIdentifier": identifier,
+        "CFBundleExecutable": executable,
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": version,
+        "CFBundleShortVersionString": version,
+        "NSHighResolutionCapable": True,
+    }
+    if minimum is not None:
+        info["LSMinimumSystemVersion"] = minimum
+    return info
+
+
+def bundle_libraries(executable, frameworks, *, overwrite=True):
+    subprocess.run(["dylibbundler", "-od" if overwrite else "-cd", "-b", "-x", executable,
+                    "-d", frameworks, "-p", "@executable_path/../Frameworks"], check=True)
+
+
 def bundle(args):
     binary = args.binary.resolve(strict=True)
     app = args.app.resolve()
@@ -17,17 +38,8 @@ def bundle(args):
     name = app.stem
     if args.launcher and name.casefold() == binary.name.casefold():
         raise ValueError("Launcher and game must use distinct names")
-    info = {
-        "CFBundleName": name,
-        "CFBundleDisplayName": name,
-        "CFBundleIdentifier": args.identifier,
-        "CFBundleExecutable": name if args.launcher else binary.name,
-        "CFBundlePackageType": "APPL",
-        "CFBundleVersion": args.version,
-        "CFBundleShortVersionString": args.version,
-        "LSMinimumSystemVersion": args.minimum,
-        "NSHighResolutionCapable": True,
-    }
+    info = bundle_info(name, args.identifier, name if args.launcher else binary.name,
+                       args.version, args.minimum)
     app.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=app.parent) as work:
         staged = Path(work) / app.name
@@ -53,18 +65,19 @@ def bundle(args):
                 shutil.copy2(item, target)
         with (contents / "Info.plist").open("wb") as stream:
             plistlib.dump(info, stream)
-        subprocess.run(["dylibbundler", "-od", "-b", "-x", executable,
-                        "-d", frameworks, "-p", "@executable_path/../Frameworks"], check=True)
+        bundle_libraries(executable, frameworks)
         sign_app(staged)
         staged.rename(app)
     create_disk_image(app, args.dmg)
 
 
-def sign_app(app, binaries=()):
+def sign_app(app, binaries=(), *, shallow=False):
     for binary in binaries:
         subprocess.run(["codesign", "--force", "--sign", "-", binary], check=True)
-    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", app], check=True)
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    depth = [] if shallow else ["--deep"]
+    strict = [] if shallow else ["--strict"]
+    subprocess.run(["codesign", "--force", *depth, "--sign", "-", app], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", *strict, app], check=True)
 
 
 def create_disk_image(app, dmg):
@@ -84,6 +97,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--sign-existing", action="store_true")
+    parser.add_argument("--shallow", action="store_true")
     parser.add_argument("--app", required=True, type=Path)
     parser.add_argument("--identifier")
     parser.add_argument("--version")
@@ -97,7 +111,7 @@ if __name__ == "__main__":
             raise FileExistsError(args.dmg)
         if args.app.suffix != ".app" or not (args.app / "Contents/Info.plist").is_file():
             parser.error("Expected a staged .app bundle")
-        sign_app(args.app)
+        sign_app(args.app, [args.binary] if args.binary else [], shallow=args.shallow)
         create_disk_image(args.app, args.dmg)
     elif args.binary and args.identifier and args.version:
         bundle(args)
