@@ -25,6 +25,14 @@ def compiler_path(build, variable, executable):
     return compiler.as_posix()
 
 
+def prepend_path(env, *directories):
+    """Return a child environment with caller-selected search order."""
+    values = [os.fspath(d) for d in directories if d]
+    if env.get("PATH"):
+        values.append(env["PATH"])
+    return {**env, "PATH": os.pathsep.join(values)}
+
+
 def executable(name, bin_dir=None):
     """An explicit SDK is authoritative. Never fill gaps from a different SDK."""
     if bin_dir is None:

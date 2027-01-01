@@ -23,7 +23,7 @@ jobs:
           printf '%s\n' '[Desktop Entry]' Type=Application Name=jq Exec=jq Icon=jq 'Categories=Utility;' > jq.desktop
           python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" deploy \
             --appdir AppDir --executable /usr/bin/jq --desktop-file jq.desktop --icon-file jq.png
-          python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" pack --no-appstream AppDir jq.AppImage
+          python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" pack --processors 2 --no-appstream AppDir jq.AppImage
           ./jq.AppImage --appimage-extract >/dev/null
           ./squashfs-root/AppRun --version
           python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" pack --no-appstream \
@@ -47,6 +47,7 @@ jobs:
           printf '%s\n' '#!/bin/sh' 'exec "$(dirname "$0")/jq" "$@"' > launcher
           python3 macos/package_app.py --binary "$binary" --app "Launcher.app" \
             --identifier org.example.launcher --version 1.0 --launcher launcher
+          python3 macos/package_app.py --sign-existing --app Launcher.app
           Launcher.app/Contents/MacOS/Launcher --version
           mkdir stage
           cp "$binary" stage/jq

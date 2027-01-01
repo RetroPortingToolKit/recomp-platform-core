@@ -75,7 +75,7 @@ def fetch(cache, spec):
     return path.resolve()
 
 
-def package(cache, appdir, output, runtime=None, no_appstream=False):
+def package(cache, appdir, output, runtime=None, no_appstream=False, processors=None):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
     launcher = appdir / "AppRun"
@@ -93,6 +93,10 @@ def package(cache, appdir, output, runtime=None, no_appstream=False):
         command = [packer, "--appimage-extract-and-run", "--runtime-file", loader]
         if no_appstream:
             command.append("--no-appstream")
+        if processors is not None:
+            if processors < 1:
+                raise ValueError("Processor count must be positive")
+            command.extend(["--mksquashfs-opt", "-processors", "--mksquashfs-opt", str(processors)])
         subprocess.run([*command, appdir.resolve(), output.resolve()],
                        env={**os.environ, "ARCH": "x86_64"}, check=True)
     output.chmod(0o755)
@@ -104,27 +108,33 @@ def main():
     commands = parser.add_subparsers(dest="action", required=True)
     deploy = commands.add_parser("deploy")
     deploy.add_argument("--appdir", type=Path, required=True)
-    deploy.add_argument("--executable", type=Path, action="append", required=True)
+    deploy.add_argument("--executable", type=Path, action="append", default=[])
+    deploy.add_argument("--library", type=Path, action="append", default=[])
     deploy.add_argument("--desktop-file", type=Path)
     deploy.add_argument("--icon-file", type=Path)
     pack = commands.add_parser("pack")
     pack.add_argument("appdir", type=Path)
     pack.add_argument("output", type=Path)
     pack.add_argument("--runtime", nargs=3, metavar=("FILE", "URL", "SHA256"))
+    pack.add_argument("--processors", type=int)
     pack.add_argument("--no-appstream", action="store_true")
     args = parser.parse_args()
     if args.action == "deploy":
+        if not args.executable and not args.library:
+            parser.error("deploy requires --executable or --library")
         cmd = [fetch(args.cache, LINUXDEPLOY), "--appimage-extract-and-run",
                "--appdir", args.appdir.resolve()]
         for binary in args.executable:
             cmd.extend(["--executable", binary.resolve()])
+        for library in args.library:
+            cmd.extend(["--library", library.absolute()])
         if args.desktop_file:
             cmd.extend(["--desktop-file", args.desktop_file.resolve()])
         if args.icon_file:
             cmd.extend(["--icon-file", args.icon_file.resolve()])
         subprocess.run(cmd, check=True)
     else:
-        package(args.cache, args.appdir, args.output, args.runtime, args.no_appstream)
+        package(args.cache, args.appdir, args.output, args.runtime, args.no_appstream, args.processors)
 
 
 if __name__ == "__main__":
