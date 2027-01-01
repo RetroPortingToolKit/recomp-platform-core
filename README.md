@@ -261,3 +261,42 @@ Build host translators separately. Supply their paths and engine inputs in
 definitions using the returned path converter. The SDK handles NACP metadata
 and NRO construction. The SDL host owns applet events and the startup path.
 Keep game settings, browser choices and title notices with the engine.
+
+## Developer builds
+
+Use recomp_build.configure_command(cmake, source, build, flags, config=...)
+and build_command(cmake, build, targets, jobs=...) to produce argv lists.
+The engine runs them in its existing working directory and child environment.
+Pass the same absolute paths and environment to planning and execution.
+The default generator is Ninja. Pass generator=None for CMake's own selection.
+For native PowerShell use windows/Build.ps1 and Get-RecompBuildPlan with
+-Source, -Build, -Generator, -ConfigureArgs, -Targets and -Jobs. Its Configure
+and Build arrays omit the executable so existing launchers can run them.
+Use -Configuration for multi-config builds and set CMAKE_BUILD_TYPE in the
+configure arguments for single-config generators.
+
+The engine selects a profile and supplies generation, toolchain and target
+definitions. configuration(profile, quick=..., human=...) maps review and
+release to Release. Quick is for engineering only. Some projects set their
+own quick flags under Release, others need quick="Debug". Engines with two
+profiles use release for human review. Inspect actual flags before handing
+over a build. Keep optimized flags, architecture, ABI and SIMD decisions in
+the engine. The normal execution path is HLE. Keep explicit LLE selections
+distinct from the host build profile.
+
+Separate the native tools tree from each cross build. Pass explicit compiler,
+generator, SDK, architecture and toolchain choices on each configuration.
+For custom cache variables use identity_keys. Cached sources, build locations
+and requested identities are checked before reuse. Matching paths can retain
+their existing spelling through the toolchain helpers. Use a separate tree
+for incompatible selections. CMake owns the preset and any toolchain-internal
+settings. Changing declarations or build profiles can reconfigure in place.
+For an MSYS command use cache_dir to read the native path of the same tree.
+
+A managed build starts in the existing host queue. Do not create nested
+reservations. Use job_count for an explicit budget, inherited
+CMAKE_BUILD_PARALLEL_LEVEL or the engine default, in that order. Propagate it
+with build_environment to nested CMake builds and use the same count for
+generator jobs and Gradle workers. Retain smaller per-tool bounds where
+required. Deterministic SquashFS uses at most four processors. These helpers
+do not select hosts or install tools, and do not run in the player launcher.
