@@ -32,6 +32,10 @@ void rp_stop(RpHost *h)
     if (h->callbacks.quit) h->callbacks.quit(h->callbacks.user);
 }
 
+#ifdef RECOMP_NATIVE_CONSOLE
+void rp_console_focus(RpHost *h, bool active) { rp_suspend(h, !active); }
+void rp_console_exit(RpHost *h) { rp_stop(h); }
+#else
 void rp_event(RpHost *h, const SDL_Event *event)
 {
     switch (event->type) {
@@ -42,6 +46,8 @@ void rp_event(RpHost *h, const SDL_Event *event)
     case SDL_QUIT: rp_stop(h); break;
     }
 }
+
+#endif
 
 bool rp_poll(RpHost *h)
 {
