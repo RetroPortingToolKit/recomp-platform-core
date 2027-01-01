@@ -1,0 +1,15 @@
+if(NOT CMAKE_CROSSCOMPILING OR NOT (VITA))
+    message(FATAL_ERROR "Use the PS Vita SDK toolchain")
+endif()
+target_include_directories(${core} PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+function(recomp_vita_package runner title title_id version)
+    string(LENGTH "${title_id}" length)
+    if(NOT length EQUAL 9 OR NOT title_id MATCHES "^[A-Z0-9]+$")
+        message(FATAL_ERROR "Expected a nine-character Vita title ID")
+    endif()
+    include("${VITASDK}/share/vita.cmake")
+    vita_create_self("${runner}.self" "${runner}")
+    vita_create_vpk("${runner}.vpk" "${title_id}" "${runner}.self"
+        VERSION "${version}" NAME "${title}" ${ARGN})
+endfunction()
