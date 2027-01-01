@@ -329,3 +329,26 @@ Pinned public tools use `recomp_toolchain.fetch_pinned` and
 its own filename, version, runtime selection and executable policy.
 The shared downloader rechecks cache hits and stages replacements beside
 the cached file. Initialize submodules recursively before using these tools.
+
+## Title declarations
+
+Use `recomp_project.project_data(root, "title.json")` with the engine's
+actual filename. `variant=` selects an existing alternate declaration
+inside that root. `optional=True` is for pre-manifest titles only.
+`read_manifest(path)` accepts an explicitly selected JSON or TOML file.
+`checkout(root, relative, override)` keeps an engine's own pinned location
+and any explicit development override. Callers still verify gitlinks.
+
+| Declaration | Owner |
+| --- | --- |
+| Game ID, name, target and version | Native title manifest or version file |
+| Languages and compiler requirements | Engine CMake entry and build profile |
+| Existing destinations | Engine platform adapters and title options |
+| Engine, UI and shared dependencies | Declared paths and pinned gitlinks |
+| Original inputs, config, hooks and source paths | Title data, validated by the engine |
+
+Keep existing layouts, including root checkouts, `external/shared-cores`
+and `third_party`. No second manifest or directory migration is required.
+Use `python recomp_project.py TITLE --template ENGINE/templates/title/CMakeLists.txt.in`
+when the engine provides a ready-to-install template. The entry calls
+engine functions. Compile and package with the pinned engine tools.
