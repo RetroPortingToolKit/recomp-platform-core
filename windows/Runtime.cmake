@@ -1,12 +1,14 @@
 # Accept literal SDK DLL paths, imported targets and generated runtime lists.
 include_guard(GLOBAL)
+set_property(GLOBAL PROPERTY RECOMP_WINDOWS_COPY_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/CopyRuntime.cmake")
 
 function(recomp_runtime_copy_command out_var destination)
+    get_property(_script GLOBAL PROPERTY RECOMP_WINDOWS_COPY_SCRIPT)
     string(REPLACE ";" "$<SEMICOLON>" _files "${ARGN}")
     set(_command COMMAND "${CMAKE_COMMAND}"
         "-DRECOMP_DESTINATION=${destination}"
         "-DRECOMP_FILES=$<JOIN:${_files},|>"
-        -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CopyRuntime.cmake")
+        -P "${_script}")
     set(${out_var} "${_command}" PARENT_SCOPE)
 endfunction()
 
