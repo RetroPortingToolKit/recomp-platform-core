@@ -1,6 +1,21 @@
 cmake_minimum_required(VERSION 3.22)
 project(recomp_platform_core LANGUAGES C)
 
+if(RECOMP_CONSOLE)
+    if(NOT RECOMP_CONSOLE MATCHES "^[a-z0-9]+$" OR
+       NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/console/${RECOMP_CONSOLE}/target.cmake")
+        message(FATAL_ERROR "Console target unavailable in this checkout")
+    endif()
+    set(core "recomp-${RECOMP_CONSOLE}-core")
+    add_library(${core} STATIC src/host.c console/host.c)
+    add_library(recomp::platform ALIAS ${core})
+    target_include_directories(${core} PUBLIC include PRIVATE src)
+    target_compile_definitions(${core} PUBLIC RECOMP_NATIVE_CONSOLE=1)
+    set_target_properties(${core} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
+    include(console/${RECOMP_CONSOLE}/target.cmake)
+    return()
+endif()
+
 if(ANDROID)
     set(platform android)
 elseif(NINTENDO_SWITCH OR CMAKE_SYSTEM_NAME STREQUAL "NintendoSwitch")
