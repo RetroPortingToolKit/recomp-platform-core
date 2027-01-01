@@ -97,6 +97,12 @@ Build the engine executable with devkitA64, libnx and SDL2.
 The engine supplies graphics initialization, a Switch-capable file browser
 and its platform-compatible save and execution paths.
 
+For an SDL2/OpenGL recomp-ui launcher linked to `recomp::platform`, call
+`recomp_switch_launcher_touch(target "${RECOMP_UI_ROOT}")` after adding the
+UI sources. The adapter registers the handheld screen during menu startup,
+maps one finger to taps and drags, and ignores duplicate SDL touch clicks.
+It leaves gameplay input to the engine.
+
 Stage the NRO and declared runtime directories into a fresh output folder
 with Python 3.9 or newer. The tool validates NRO metadata and writes
 `switch/<executable name>/`. Keep ROMs, saves, settings and private data out

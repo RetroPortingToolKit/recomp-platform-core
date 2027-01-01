@@ -11,9 +11,8 @@ extern int SDL_AddTouch(SDL_TouchID, SDL_TouchDeviceType, const char *);
 
 static char launch_root[PATH_MAX];
 
-void rp_prepare(void)
+void rp_switch_register_touch(void)
 {
-    if (!getcwd(launch_root, sizeof launch_root)) launch_root[0] = 0;
 #if SDL_COMPILEDVERSION == SDL_VERSIONNUM(2,28,5)
     bool registered = false;
     for (int i = 0; i < SDL_GetNumTouchDevices(); ++i)
@@ -21,6 +20,12 @@ void rp_prepare(void)
     if (!registered && SDL_AddTouch(1, SDL_TOUCH_DEVICE_DIRECT, "Touchscreen") < 0)
         SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "Cannot register touchscreen: %s", SDL_GetError());
 #endif
+}
+
+void rp_prepare(void)
+{
+    if (!getcwd(launch_root, sizeof launch_root)) launch_root[0] = 0;
+    rp_switch_register_touch();
     SDL_SetHintWithPriority(SDL_HINT_TOUCH_MOUSE_EVENTS, "1", SDL_HINT_OVERRIDE);
     SDL_StopTextInput();
 }
