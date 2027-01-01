@@ -116,3 +116,39 @@ The touch and command paths follow the
 and [F-Zero touch layout](https://github.com/mstan/FZeroSNESRecomp/tree/1857065052347e2a2f196c73864d8384ceb9e6e1/android).
 See [LICENSE](LICENSE) for the PolyForm Noncommercial terms. Keep engine
 and dependency notices in each distribution.
+
+## Desktop packaging
+
+Run the packager on the target OS after the engine has built its optimized
+executables. Engines own title metadata, writable paths, mod layouts and
+which files and notices ship. The packagers require Python 3.10 or newer.
+
+### Linux x86-64
+
+Use the optional deploy step to populate an AppDir from ELF executables.
+Engines with an existing library closure can supply a complete AppDir directly.
+Provide an executable AppRun, icon and desktop entry before packing.
+
+```sh
+python3 linux/appimage.py --cache "$build/tools" deploy --appdir "$appdir" --executable "$game"
+python3 linux/appimage.py --cache "$build/tools" pack --no-appstream "$appdir" "$out"
+```
+
+Use a new output path. The default runtime comes from the pinned packer,
+with tool-specific update and signature metadata cleared. Pass
+`--runtime FILE URL SHA256` to use a separately pinned runtime with its own
+notices. Keep the cache outside the AppDir.
+
+### macOS
+
+* Use `macos/package_app.py --binary FILE --app NAME.app --identifier ID --version VERSION`
+  for an app. Add `--launcher FILE`, repeated `--resource PATH` or `--dmg PATH`
+  as needed. Requires dylibbundler and Apple's signing tools. Signing is ad hoc.
+* For a CMake-built app run `cmake -DRECOMP_APP_BUNDLE=PATH -DRECOMP_ADHOC_SIGN=ON -P macos/fixup_bundle.cmake`.
+  Pass additional runtime libraries as a pipe-separated RECOMP_RUNTIME_LIBRARIES list.
+* For a portable directory use `macos/bundle_runtime.py STAGE --executable NAME --build DIR --notices DIR`.
+  Use `--skip NAME` for each independently signed helper.
+
+The AppImage runtime extraction and portable macOS library handling originate
+in RetroPortingToolKit/snesrecomp. The CMake bundle step comes from
+RetroPortingToolKit/segagenesisrecomp. See LICENSE for the shared terms.
