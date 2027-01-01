@@ -171,3 +171,37 @@ def redistributable_files(binaries, tool, vs_root, env=None):
                 if not (folded in candidates):
                     raise ValueError(f'Runtime import has no installed redistributable: {name}')
     return required
+
+
+def stage_import_closure(binaries, stage, objdump, directories, *, allowed=None, system32=None):
+    """Resolve explicit search roots in order, separately from OS-provided imports.
+
+    With an allowlist, only named runtime dependencies belong to the engine.
+    Otherwise require every non-system import to come from a declared root.
+    """
+    stage = Path(stage)
+    directories = tuple(map(Path, directories))
+    pending, seen, copied = list(map(Path, binaries)), set(), set()
+    if allowed is None and system32 is None:
+        raise ValueError("Provide the system directory or the set of managed runtime DLLs")
+    while pending:
+        binary = pending.pop()
+        for name in imports(binary, objdump):
+            key = name.casefold()
+            if key in seen or (allowed is not None and key not in allowed):
+                continue
+            seen.add(key)
+            source = next((folder / name for folder in directories if (folder / name).is_file()), None)
+            if source is None:
+                if allowed is None and (key.startswith(("api-ms-", "ext-ms-")) or (Path(system32) / name).is_file()):
+                    continue
+                raise ValueError(f"Missing runtime dependency: {name}")
+            destination = stage / name
+            if destination.is_symlink():
+                raise ValueError(f"Refusing linked runtime destination: {name}")
+            if source.resolve() != destination.resolve() and (
+                    not destination.is_file() or source.read_bytes() != destination.read_bytes()):
+                shutil.copy2(source, destination)
+            copied.add(name)
+            pending.append(destination)
+    return copied

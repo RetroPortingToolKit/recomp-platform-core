@@ -220,3 +220,10 @@ Archive-only builds do not need a local compiler.
 
 SDK staging and deterministic SquashFS packaging derive from pspllr, MSVC
 redistributable selection from ps2llr and shallow signing from psxrecomp.
+
+For explicit runtime search order, stage_import_closure accepts directories plus
+either an engine DLL allowlist or a Windows system directory. The Windows helpers
+also support CMake runtime dependency sets (3dollr), compiler redistributable
+staging in PowerShell (nesrecomp), and x64 MinGW stage validation with a separate
+re-resolution of the finished payload (smsggrecomp). Engine scripts own notices
+and any dynamically loaded libraries outside the executable's imports.
