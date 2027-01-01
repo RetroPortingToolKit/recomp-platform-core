@@ -152,3 +152,34 @@ notices. Keep the cache outside the AppDir.
 The AppImage runtime extraction and portable macOS library handling originate
 in RetroPortingToolKit/snesrecomp. The CMake bundle step comes from
 RetroPortingToolKit/segagenesisrecomp. See LICENSE for the shared terms.
+
+## Host toolchains and Windows packaging
+
+Add this checkout to the build script's Python module search path. The
+engine chooses the compiler family, SDK, build flags and runtime policy.
+All helpers run on the developer host.
+
+* `recomp_toolchain.cmake_compilers()` locates GCC and G++ on PATH.
+  Pass cc and cxx to select other names, or None to omit a language.
+  An explicit bin_dir takes exact filenames and never falls back to PATH.
+  Pass build to preserve equivalent compiler paths in an existing CMake
+  cache. optional_tools adds Ninja and ccache only when available.
+* `recomp_windows.stage_runtime(stage, search_dirs)` stages and verifies
+  PE dependencies on Windows via PowerShell. PowerShell callers can
+  invoke windows/stage_runtime_dlls.ps1 or source RuntimeDllClosure.ps1.
+* `recomp_windows.windows_closure(stage, cache, runtime_dirs)` uses CMake
+  and objdump, including when cross-building. windows/StageRuntime.cmake
+  also works in a CMake post-build command with RECOMP_RUNTIME_EXE,
+  RECOMP_RUNTIME_OBJDUMP and RECOMP_RUNTIME_BIN.
+* `recomp_windows.stage_sdk_dlls(stage, bin_dir, seeds)` follows imports
+  available in a selected MinGW bin directory. Engines using this narrower
+  strategy must stage other libraries themselves.
+* `recomp_archive.write_zip(stage, output, prefix="", hashes=None)` reads
+  the ZIP back, verifying names and CRCs. A mapping from staged relative
+  paths to SHA-256 values also verifies the payload against the manifest.
+  It defaults to exclusive creation. Preserve engine-specific ordering with
+  files, and choose compression with level.
+
+Compiler cache handling and CMake dependency staging originate in
+segagenesisrecomp. Native PE staging comes from snesrecomp, and SDK
+dependency discovery comes from gbarecomp. All three use the same license.
