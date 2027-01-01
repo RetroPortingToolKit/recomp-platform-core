@@ -26,6 +26,10 @@ jobs:
           python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" pack --no-appstream AppDir jq.AppImage
           ./jq.AppImage --appimage-extract >/dev/null
           ./squashfs-root/AppRun --version
+          python3 linux/appimage.py --cache "$RUNNER_TEMP/appimage tools" pack --no-appstream \
+            --runtime runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 \
+            2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d AppDir separate.AppImage
+          ./separate.AppImage --appimage-extract-and-run --version
   macos:
     runs-on: macos-15
     steps:
@@ -38,6 +42,12 @@ jobs:
             --identifier org.example.jq --version 1.0 --dmg "JSON Tool.dmg"
           "JSON Tool.app/Contents/MacOS/jq" --version
           hdiutil verify "JSON Tool.dmg"
+          cmake "-DRECOMP_APP_BUNDLE=$PWD/JSON Tool.app" -DRECOMP_ADHOC_SIGN=ON -P macos/fixup_bundle.cmake
+          codesign --verify --deep --strict "JSON Tool.app"
+          printf '%s\n' '#!/bin/sh' 'exec "$(dirname "$0")/jq" "$@"' > launcher
+          python3 macos/package_app.py --binary "$binary" --app "Launcher.app" \
+            --identifier org.example.launcher --version 1.0 --launcher launcher
+          Launcher.app/Contents/MacOS/Launcher --version
           mkdir stage
           cp "$binary" stage/jq
           chmod u+w stage/jq
