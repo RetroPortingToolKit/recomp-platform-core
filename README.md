@@ -195,8 +195,13 @@ Use stable input order for reproducibility. ZIP preserves executable bits
 in fixed-time mode and supports ZIP64 and custom metadata. For tar.gz,
 `directories=stage` includes directory entries before files, including
 empty folders. The gzip header omits the output filename. Fixed-time tar
-also clears owner identity. Keep signed bundles with links in their native
-packager.
+also clears owner identity. For portable tar files, `normalize_modes=True`
+selects 0755 for directories and owner-executable files, 0644 otherwise.
+`executable_mask=0o111` recognizes any executable bit. Use `gzip_epoch=0`
+for a fixed gzip header independent of member times. A `preamble` of bytes
+is checked before reading an embedded gzip stream. For tar only, pass
+`preserve_links=True` to `stage_payload` to retain internal relative links
+and verify the link text. Keep signed bundles in their native packager.
 
 Compiler cache handling and CMake dependency staging originate in
 segagenesisrecomp. Native PE staging comes from snesrecomp, and SDK
