@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import urllib.request
 import hashlib
 from pathlib import Path
 import struct
@@ -14,6 +13,7 @@ import sys
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from recomp_build import job_count
+from recomp_toolchain import fetch_pinned
 
 
 def extract(source, expected, size):
@@ -62,23 +62,7 @@ def fetch(cache, spec):
     name, url, digest = spec
     if not name or Path(name).name != name or name in (".", ".."):
         raise ValueError("Expected one tool filename")
-    path = cache / name
-
-    def matches(candidate):
-        return hashlib.sha256(candidate.read_bytes()).hexdigest() == digest
-
-    if not path.is_file() or not matches(path):
-        cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=cache) as folder:
-            partial = Path(folder) / name
-            print(f"Fetching {url}", flush=True)
-            with urllib.request.urlopen(url) as response, partial.open("wb") as out:
-                shutil.copyfileobj(response, out)
-            if not matches(partial):
-                raise ValueError(f"SHA-256 mismatch for {name}")
-            partial.replace(path)
-    path.chmod(0o755)
-    return path.resolve()
+    return fetch_pinned(url, digest, cache / name, executable=True).resolve()
 
 
 def embedded_runtime(tool, output):

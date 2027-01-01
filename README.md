@@ -323,3 +323,9 @@ with build_environment to nested CMake builds and use the same count for
 generator jobs and Gradle workers. Retain smaller per-tool bounds where
 required. Deterministic SquashFS uses at most four processors. These helpers
 do not select hosts or install tools, and do not run in the player launcher.
+
+Pinned public tools use `recomp_toolchain.fetch_pinned` and
+`extract_pinned` from the recursive toolchain dependency. AppImage keeps
+its own filename, version, runtime selection and executable policy.
+The shared downloader rechecks cache hits and stages replacements beside
+the cached file. Initialize submodules recursively before using these tools.
