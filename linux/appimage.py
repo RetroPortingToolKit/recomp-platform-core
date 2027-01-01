@@ -1,5 +1,6 @@
-"""Deploy native executables and pack a staged x86-64 Linux AppDir with pinned tools."""
+"""Deploy native executables and package staged Linux AppDirs with pinned tools."""
 import argparse
+import errno
 import os
 import shutil
 import subprocess
@@ -116,12 +117,71 @@ def pack_command(packer, loader, appdir, output, *, no_appstream=False, processo
     return [*command, appdir.resolve(), output.resolve()]
 
 
+def verify_image(image, loader):
+    """Check the ELF identity and SquashFS boundary before publishing the file."""
+    with Path(loader).open("rb") as src, Path(image).open("rb") as result:
+        header = src.read(20)
+        actual = result.read(20)
+        if (len(header) < 20 or header[:4] != b"\x7fELF" or
+                header[:7] != actual[:7] or header[16:] != actual[16:]):
+            raise ValueError("AppImage does not match the selected runtime architecture")
+        result.seek(Path(loader).stat().st_size)
+        if result.read(4) != b"hsqs":
+            raise ValueError("Missing SquashFS after the selected runtime")
+
+
+def _check_launcher(appdir):
+    launcher = Path(appdir) / "AppRun"
+    if not launcher.is_file() or not os.access(launcher, os.X_OK):
+        raise ValueError(f"Missing executable AppRun in {appdir}")
+
+
+def pack_appdir(packer, loader, appdir, output, *, no_appstream=False, processors=None,
+                extract_flag=True, env=None, cwd=None, log=None, replace=False):
+    """Use the engine's pinned loader, environment and optional bounded processor count."""
+    output = Path(output).absolute()
+    if output.is_symlink() or (output.exists() and not replace):
+        raise FileExistsError(output)
+    _check_launcher(appdir)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as work:
+        pending = Path(work) / output.name
+        command = pack_command(Path(packer).resolve(), Path(loader).resolve(), Path(appdir), pending,
+                               no_appstream=no_appstream, processors=processors,
+                               extract_flag=extract_flag)
+        if log is None:
+            subprocess.run(command, env=env, cwd=cwd, check=True)
+        else:
+            with Path(log).open("wb") as stream:
+                subprocess.run(command, env=env, cwd=cwd, check=True,
+                               stdout=stream, stderr=subprocess.STDOUT)
+        verify_image(pending, loader)
+        pending.chmod(0o755)
+        if replace:
+            pending.replace(output)
+        else:
+            # A link gives atomic, no-clobber publication on native filesystems.
+            # Some removable media and shared mounts cannot create hard links.
+            try:
+                os.link(pending, output)
+            except OSError as error:
+                if error.errno not in (errno.EPERM, errno.ENOSYS, errno.ENOTSUP):
+                    raise
+                with output.open("xb") as target:
+                    try:
+                        with pending.open("rb") as source:
+                            shutil.copyfileobj(source, target)
+                        target.flush()
+                        output.chmod(0o755)
+                    except BaseException:
+                        output.unlink()
+                        raise
+
+
 def package(cache, appdir, output, runtime=None, no_appstream=False, processors=None):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
-    launcher = appdir / "AppRun"
-    if not launcher.is_file() or not os.access(launcher, os.X_OK):
-        raise ValueError(f"Missing executable AppRun in {appdir}")
+    _check_launcher(appdir)
     packer = fetch(cache, APPIMAGETOOL)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache) as folder:
@@ -131,11 +191,8 @@ def package(cache, appdir, output, runtime=None, no_appstream=False, processors=
             size = int(subprocess.check_output([packer, "--appimage-offset"], text=True))
             loader = Path(folder) / "runtime-x86_64"
             loader.write_bytes(extract(packer, APPIMAGETOOL[2], size))
-        command = pack_command(packer, loader, appdir, output, no_appstream=no_appstream,
-                               processors=processors)
-        subprocess.run(command,
-                       env={**os.environ, "ARCH": "x86_64"}, check=True)
-    output.chmod(0o755)
+        pack_appdir(packer, loader, appdir, output, no_appstream=no_appstream, processors=processors,
+                    env={**os.environ, "ARCH": "x86_64"})
 
 
 def build_squashfs(root, partial, loader, scratch):
@@ -154,6 +211,7 @@ def build_squashfs(root, partial, loader, scratch):
         for part in (loader, image):
             with part.open('rb') as source:
                 shutil.copyfileobj(source, stream, 1 << 20)
+    verify_image(partial, loader)
     partial.chmod(0o755)
 
 

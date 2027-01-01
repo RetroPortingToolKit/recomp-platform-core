@@ -8,12 +8,10 @@ function Copy-RecompCompilerRuntime {
         Copy-Item -LiteralPath (Join-Path $Bin $file) -Destination $Stage -ErrorAction Stop
     }
     $compilerBin = if ($compiler) { Split-Path -Parent $compiler } else { '' }
-    $gnuRuntimes = @('libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll')
+    $policy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'RuntimePolicy.json') -Raw | ConvertFrom-Json
+    $gnuRuntimes = $policy.gnu
     $gnu = $compilerBin -and (Test-Path -LiteralPath (Join-Path $compilerBin 'libstdc++-6.dll'))
-    foreach ($file in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll',
-                     'msvcp140_1.dll','msvcp140_2.dll','concrt140.dll','vccorlib140.dll',
-                     'msvcp140_atomic_wait.dll','msvcp140_codecvt_ids.dll',
-                     'libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll') {
+    foreach ($file in ($policy.msvc + $gnuRuntimes)) {
         $source = Join-Path $bin $file
         if ($gnu -and $file -in $gnuRuntimes -and -not (Test-Path -LiteralPath $source)) {
             $source = Join-Path $compilerBin $file
