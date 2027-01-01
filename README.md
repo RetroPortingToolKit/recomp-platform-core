@@ -174,11 +174,29 @@ All helpers run on the developer host.
 * `recomp_windows.stage_sdk_dlls(stage, bin_dir, seeds)` follows imports
   available in a selected MinGW bin directory. Engines using this narrower
   strategy must stage other libraries themselves.
-* `recomp_archive.write_zip(stage, output, prefix="", hashes=None)` reads
-  the ZIP back, verifying names and CRCs. A mapping from staged relative
-  paths to SHA-256 values also verifies the payload against the manifest.
-  It defaults to exclusive creation. Preserve engine-specific ordering with
-  files, and choose compression with level.
+* `recomp_archive.write_zip(stage, output, prefix="", hashes=None)` packages
+  files in sorted order unless given an explicit order or a digest map.
+  ZIP and tar.gz writers stream files, read back every member and check
+  its SHA-256 before publishing. Exclusive creation is the default.
+  Set `exclusive=False` to replace an older output only after verification.
+
+Use `stage_payload(stage, version=version, sources=pins, notices=required)`
+for a finished player directory or `payload(entries, ...)` for mapped inputs.
+Pass the result to `write_entries(output, data)` or `write_tar_gz(output, data)`.
+`data.manifest()` provides relative paths, digests, required notices and
+source identities for a private receipt. Engines validate revisions, select
+redistributable files and notices, sign native products and choose editions.
+No receipt or build tool is added to the player package automatically.
+
+Choose `DEVELOPER_LEVEL` (1) for quick iterations. The release default is
+6 for both formats. Explicit levels remain supported. Files retain their
+timestamps unless given a fixed Unix `epoch` (1980 or later for ZIP).
+Use stable input order for reproducibility. ZIP preserves executable bits
+in fixed-time mode and supports ZIP64 and custom metadata. For tar.gz,
+`directories=stage` includes directory entries before files, including
+empty folders. The gzip header omits the output filename. Fixed-time tar
+also clears owner identity. Keep signed bundles with links in their native
+packager.
 
 Compiler cache handling and CMake dependency staging originate in
 segagenesisrecomp. Native PE staging comes from snesrecomp, and SDK
