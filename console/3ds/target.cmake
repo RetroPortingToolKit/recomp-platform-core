@@ -1,0 +1,11 @@
+if(NOT CMAKE_CROSSCOMPILING OR NOT (NINTENDO_3DS))
+    message(FATAL_ERROR "Use the Nintendo 3DS SDK toolchain")
+endif()
+target_include_directories(${core} PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
+
+target_link_libraries(${core} PUBLIC ctru)
+function(recomp_3ds_package runner title author)
+    set(icon "${CMAKE_CURRENT_BINARY_DIR}/${runner}.smdh")
+    ctr_generate_smdh(OUTPUT "${icon}" NAME "${title}" DESCRIPTION "${title}" AUTHOR "${author}")
+    ctr_create_3dsx("${runner}" SMDH "${icon}" ${ARGN})
+endfunction()

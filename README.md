@@ -1,3 +1,5 @@
+Experimental [console targets](console/) each include SDK build instructions.
+
 # Recomp platform cores
 
 One SDL2 host interface with two independently compiled targets, `recomp-android-core`
