@@ -39,6 +39,11 @@ def sha256(path):
         return _digest(stream)
 
 
+@dataclass(frozen=True)
+class _Link:
+    target: str
+
+
 @dataclass
 class Payload:
     entries: dict
@@ -70,7 +75,7 @@ def payload(entries, *, version="", sources=None, notices=(), hashes=None):
         parents.update(ancestors)
         if not folder:
             files.add(name)
-        selected[name + "/" if folder else name] = source if isinstance(source, bytes) else Path(source)
+        selected[name + "/" if folder else name] = source if isinstance(source, (bytes, _Link)) else Path(source)
     required = tuple(_name(n) for n in notices)
     if not files.issuperset(required):
         raise ValueError("Missing required notices: " + ", ".join(sorted(set(required) - files)))
@@ -80,6 +85,8 @@ def payload(entries, *, version="", sources=None, notices=(), hashes=None):
     for name, source in selected.items():
         if hashes is not None:
             expected[name] = hashes[name]
+        elif isinstance(source, _Link):
+            expected[name] = hashlib.sha256(source.target.encode()).hexdigest()
         elif isinstance(source, bytes):
             expected[name] = hashlib.sha256(source).hexdigest()
         else:
@@ -87,16 +94,32 @@ def payload(entries, *, version="", sources=None, notices=(), hashes=None):
     return Payload(selected, str(version), dict(sources or {}), required, expected)
 
 
-def stage_payload(stage, *, files=None, **metadata):
+def stage_payload(stage, *, files=None, preserve_links=False, **metadata):
     stage = Path(stage).resolve(strict=True)
     if files is None:
-        files = sorted(p.relative_to(stage) for p in stage.rglob("*") if p.is_file())
+        files = sorted(p.relative_to(stage) for p in stage.rglob("*")
+                       if p.is_file() or (preserve_links and p.is_symlink()))
 
     def entries():
         for relative in files:
             name = _name(relative)
             path = stage / name
-            if not path.resolve(strict=True).is_relative_to(stage) or not path.is_file():
+            if not path.resolve(strict=True).is_relative_to(stage):
+                raise ValueError(f"File outside stage: {name}")
+            if preserve_links and path.is_symlink():
+                target = os.readlink(path)
+                if os.name == "nt":
+                    target = target.replace("\\", "/")
+                if target.startswith("/") or ":" in target or "\\" in target:
+                    raise ValueError(f"Expected a relative link: {name}")
+                depth = len(PurePosixPath(name).parts) - 1
+                for component in PurePosixPath(target).parts:
+                    depth += -1 if component == ".." else 1
+                    if depth < 0:
+                        raise ValueError(f"Link escapes stage: {name}")
+                yield name, _Link(target)
+                continue
+            if not path.is_file():
                 raise ValueError(f"Invalid staged file: {name}")
             yield name, path
     return payload(entries(), **metadata)
@@ -165,6 +188,8 @@ def write_entries(output, entries, *, level=None, exclusive=True, prefix="", inf
         with zipfile.ZipFile(pending, "w", zipfile.ZIP_DEFLATED,
                              compresslevel=level, strict_timestamps=strict_timestamps) as archive:
             for name, source in data.entries.items():
+                if isinstance(source, _Link):
+                    raise ValueError("Preserved links require tar.gz")
                 if epoch is not None:
                     if isinstance(source, bytes) or info_factory is not None:
                         raise ValueError("Epoch mode requires plain file entries")
@@ -201,23 +226,31 @@ def write_entries(output, entries, *, level=None, exclusive=True, prefix="", inf
 
 
 def write_tar_gz(output, data, *, prefix="", level=RELEASE_LEVEL, epoch=None,
-                 exclusive=True, directories=None, numeric_owner=False):
+                 exclusive=True, directories=None, numeric_owner=False,
+                 normalize_modes=False, executable_mask=stat.S_IXUSR, gzip_epoch=None,
+                 preamble=b""):
     """Pass the stage root as directories to retain directory entries and modes."""
     root = _name(prefix) + "/" if prefix else ""
     with _pending(output, exclusive) as pending:
         expected = {}
-        with open(pending, "wb") as raw, gzip.GzipFile(
-                filename="", fileobj=raw, mode="wb", compresslevel=level, mtime=epoch) as gz, \
+        links = {}
+        with pending.open("wb") as header:
+            header.write(preamble)
+        with open(pending, "ab") as raw, gzip.GzipFile(
+                filename="", fileobj=raw, mode="wb", compresslevel=level,
+                mtime=epoch if gzip_epoch is None else gzip_epoch) as gz, \
                 tarfile.open(fileobj=gz, mode="w|", dereference=True) as archive:
             if directories is not None:
                 stage = Path(directories)
                 dirs = ([stage] if root else []) + sorted(p for p in stage.rglob("*") if p.is_dir())
                 for path in dirs:
+                    if path.is_symlink() and isinstance(data.entries.get(path.relative_to(stage).as_posix()), _Link):
+                        continue
                     if path.is_symlink() or not path.resolve().is_relative_to(stage.resolve()):
                         raise ValueError(f"Linked directory: {path}")
                     name = root.rstrip("/") if path == stage else root + _name(path.relative_to(stage))
                     info = archive.gettarinfo(str(path), name)
-                    _tar_metadata(info, epoch, numeric_owner)
+                    _tar_metadata(info, epoch, numeric_owner, normalize_modes, executable_mask)
                     archive.addfile(info)
                     expected[name] = None
             for name, source in data.entries.items():
@@ -225,7 +258,12 @@ def write_tar_gz(output, data, *, prefix="", level=RELEASE_LEVEL, epoch=None,
                 if member in expected:
                     raise ValueError(f"Duplicate archive path: {name}")
                 expected[member] = None if name.endswith("/") else data.hashes[name]
-                if isinstance(source, bytes):
+                if isinstance(source, _Link):
+                    info = tarfile.TarInfo(member)
+                    info.type, info.mode, info.linkname = tarfile.SYMTYPE, 0o777, source.target
+                    links[member] = source.target
+                    stream = io.BytesIO()
+                elif isinstance(source, bytes):
                     info = tarfile.TarInfo(root + name)
                     if name.endswith("/"):
                         info.type, info.mode = tarfile.DIRTYPE, 0o755
@@ -237,14 +275,19 @@ def write_tar_gz(output, data, *, prefix="", level=RELEASE_LEVEL, epoch=None,
                         raise ValueError(f"Expected regular file: {name}")
                     stream = source.open("rb")
                 with stream:
-                    _tar_metadata(info, epoch, numeric_owner)
+                    _tar_metadata(info, epoch, numeric_owner, normalize_modes, executable_mask)
                     archive.addfile(info, stream)
 
-        with gzip.open(pending, "rb") as gz, tarfile.open(fileobj=gz, mode="r|") as archive:
+        with _gzip_payload(pending, preamble) as gz, tarfile.open(fileobj=gz, mode="r|") as archive:
             for member in archive:
                 if member.name not in expected:
                     raise ValueError(f"Unexpected archive member: {member.name}")
                 digest = expected.pop(member.name)
+                if member.name in links:
+                    if (not member.issym() or member.linkname != links[member.name]
+                            or hashlib.sha256(member.linkname.encode()).hexdigest() != digest):
+                        raise ValueError(f"Archive link differs: {member.name}")
+                    continue
                 if digest is None and member.isdir():
                     continue
                 if not member.isfile() or digest is None:
@@ -258,7 +301,18 @@ def write_tar_gz(output, data, *, prefix="", level=RELEASE_LEVEL, epoch=None,
                 raise ValueError(f"Missing archive member: {next(iter(expected))}")
 
 
-def _tar_metadata(info, epoch, numeric_owner):
+@contextmanager
+def _gzip_payload(path, preamble):
+    with path.open("rb") as raw:
+        if raw.read(len(preamble)) != preamble:
+            raise ValueError("Archive preamble differs")
+        with gzip.GzipFile(fileobj=raw, mode="rb") as stream:
+            yield stream
+
+
+def _tar_metadata(info, epoch, numeric_owner, normalize_modes, executable_mask):
+    if normalize_modes and not info.issym():
+        info.mode = 0o755 if info.isdir() or info.mode & executable_mask else 0o644
     if epoch is not None or numeric_owner:
         info.uid = info.gid = 0
         info.uname = info.gname = ""
