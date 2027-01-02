@@ -220,9 +220,9 @@ def _expand(path, folder):
     return None if "$" in path else posixpath.normpath(path.lstrip("/") or ".")
 
 
-def _launcher_folders(scripts):
-    """Package folders that a start script (AppRun, Run.sh) puts on LD_LIBRARY_PATH."""
-    folders = []
+def _launcher_folders(names, scripts):
+    """Package folders that a start script (AppRun, Run.sh) or a PyInstaller program puts on LD_LIBRARY_PATH."""
+    folders = [posixpath.dirname(name) for name in names if posixpath.basename(name) == "base_library.zip"]
     for name, text in scripts:
         for value in re.findall(r"^[^#\n]*\bLD_LIBRARY_PATH=(.*)$", text, re.M):
             for part in re.findall(r"(?:\$\w+|\}|\))\"?/([\w.+/-]+)", value):
@@ -230,10 +230,9 @@ def _launcher_folders(scripts):
     return folders
 
 
-def _check_linux(programs, links, scripts, allowed):
+def _check_linux(programs, links, environment, allowed):
     files = {p.name: p for p in programs}
     system = set(LINUX["system"])
-    environment = _launcher_folders(scripts)
 
     def lookup(program, name, chain):
         if "/" in name:     # a path, not a name to search for
@@ -331,9 +330,10 @@ def check_package(entries, *, player_supplied=None, linux_floor=None):
     for name, reason in allowed.items():
         if not name or set(name) & set("*?/\\") or not isinstance(reason, str) or not reason.strip():
             raise ValueError(f"Name one library and say why the player has to supply it: {name!r}")
-    programs, links, scripts = [], {}, []
+    programs, links, scripts, names = [], {}, [], []
     for name, source in entries.items():
         name = PurePosixPath(str(name).replace("\\", "/")).as_posix()
+        names.append(name)
         if isinstance(source, str):
             links[name] = source
             continue
@@ -351,7 +351,7 @@ def check_package(entries, *, player_supplied=None, linux_floor=None):
     linux = [p for p in programs if p.system == "linux"]
     missing = {}
     for program, name, elsewhere in [*_check_windows(windows, {n.casefold() for n in allowed}),
-                                     *_check_linux(linux, links, scripts, set(allowed))]:
+                                     *_check_linux(linux, links, _launcher_folders(names, scripts), set(allowed))]:
         missing.setdefault((program.name, name), elsewhere)
     problems = []
     for (program, name), elsewhere in missing.items():

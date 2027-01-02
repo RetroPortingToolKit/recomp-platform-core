@@ -123,6 +123,12 @@ class Linux(Check):
             check_package({**files, "AppRun": b"#!/bin/sh\nexport LD_LIBRARY_PATH=" + folder + b"\nexec usr/bin/game\n"})
         self.refused({**files, "AppRun": b"#!/bin/sh\n# LD_LIBRARY_PATH=$HERE/usr/lib\n"}, "liba.so")
 
+    def test_pyinstaller(self):
+        files = {"tool/tool": elf(main=True), "tool/_internal/python3.12/lib-dynload/_ctypes.so": elf("libffi.so.8"),
+                 "tool/_internal/libffi.so.8": elf()}
+        self.refused(files, "_ctypes.so: needs libffi.so.8")
+        check_package({**files, "tool/_internal/base_library.zip": b"PK"})
+
     def test_plugin(self):
         game = {"game": elf("libz2.so", main=True, runpath="$ORIGIN/lib"), "lib/libz2.so": elf(soname="libz2.so")}
         check_package({**game, "plugins/p.so": elf("libz2.so", "libown.so"), "plugins/libown.so": elf()})
