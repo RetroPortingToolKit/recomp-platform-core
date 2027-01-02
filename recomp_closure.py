@@ -196,7 +196,7 @@ def _windows_system(name):
     return bool(re.match(WINDOWS["api"], key) or re.match(WINDOWS["system"], key))
 
 
-def _check_windows(programs, allowed):
+def _check_windows(programs, allowed, opened):
     files = {p.name.casefold(): p for p in programs}
     homes = {p.folder for p in programs if p.main}
     interpreters = {p.folder for p in programs
@@ -217,6 +217,8 @@ def _check_windows(programs, allowed):
                 continue
             found = [files.get(posixpath.join(folder, name).casefold()) for folder in folders]
             found = [p for p in found if p]
+            if not program.main:
+                found += [p for p in opened if posixpath.basename(p.name).casefold() == name.casefold()]
             if any(p.machine == program.machine for p in found):
                 continue
             yield program, name, [p for p in programs if posixpath.basename(p.name).casefold() == name.casefold()]
@@ -240,7 +242,7 @@ def _launcher_folders(names, scripts):
     return folders
 
 
-def _check_linux(programs, links, environment, allowed):
+def _check_linux(programs, links, environment, allowed, opened):
     files = {p.name: p for p in programs}
     system = set(LINUX["system"])
 
@@ -288,7 +290,8 @@ def _check_linux(programs, links, environment, allowed):
                 elif name not in system and name not in allowed:
                     yield program, name, [p for p in programs if posixpath.basename(p.name) == posixpath.basename(name)]
 
-    reached, together = set(), {}
+    reached = set()
+    together = {name: p for p in opened for name in (p.soname, posixpath.basename(p.name)) if name}
     for program in (p for p in programs if p.main):
         loaded = {}
         yield from walk(program, loaded)
@@ -328,13 +331,15 @@ def _floor_problems(programs, floor):
     return newest, problems
 
 
-def check_package(entries, *, player_supplied=None, linux_floor=None):
+def check_package(entries, *, player_supplied=None, linux_floor=None, opened_first=()):
     """Check {name in the package: path, bytes, or link target as str}; return a summary.
 
     player_supplied names a library the player must install, with the reason:
     {"vulkan-1.dll": "installed with the graphics driver"}. Say so in the
     package's README too. linux_floor declares another oldest system, such as
-    {"GLIBC": "2.31"}. Files of consoles and packages without programs pass.
+    {"GLIBC": "2.31"}. opened_first names libraries of the package, by their
+    place in it, that the program itself opens before any plugin that needs
+    them: ["title/core/core.dll"]. Files of consoles and packages without programs pass.
     """
     allowed = dict(player_supplied or {})
     for name, reason in allowed.items():
@@ -359,9 +364,14 @@ def check_package(entries, *, player_supplied=None, linux_floor=None):
                 programs.append(program)
     windows = [p for p in programs if p.system == "windows"]
     linux = [p for p in programs if p.system == "linux"]
+    opened = [p for p in programs if p.name in set(opened_first)]
+    if absent := set(opened_first) - {p.name for p in opened}:
+        raise PackageError("Not a library of the package: " + ", ".join(sorted(absent)))
     missing = {}
-    for program, name, elsewhere in [*_check_windows(windows, {n.casefold() for n in allowed}),
-                                     *_check_linux(linux, links, _launcher_folders(names, scripts), set(allowed))]:
+    for program, name, elsewhere in [
+            *_check_windows(windows, {n.casefold() for n in allowed}, [p for p in opened if p.system == "windows"]),
+            *_check_linux(linux, links, _launcher_folders(names, scripts), set(allowed),
+                          [p for p in opened if p.system == "linux"])]:
         missing.setdefault((program.name, name), elsewhere)
     problems = []
     for (program, name), elsewhere in missing.items():
@@ -407,6 +417,8 @@ def add_arguments(parser):
                         help="a library that the player must install, and why")
     parser.add_argument("--linux-floor", action="append", default=[], metavar="FAMILY=VERSION",
                         help="declare another oldest system, such as GLIBC=2.31")
+    parser.add_argument("--opened-first", action="append", default=[], metavar="PATH",
+                        help="a library of the package that the program opens before the plugins that need it")
 
 
 def options(args):
@@ -415,7 +427,7 @@ def options(args):
         name, _, reason = item.partition("=")
         supplied[name] = reason
     floor = dict(item.partition("=")[::2] for item in args.linux_floor)
-    return dict(player_supplied=supplied, linux_floor=floor)
+    return dict(player_supplied=supplied, linux_floor=floor, opened_first=args.opened_first)
 
 
 def main():

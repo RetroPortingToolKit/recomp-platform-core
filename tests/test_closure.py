@@ -80,6 +80,22 @@ class Windows(Check):
             with self.assertRaisesRegex(ValueError, "Name one library"):
                 check_package(game, player_supplied=bad)
 
+    def test_opened_first(self):
+        game = {"Game.exe": pe(), "title/core/core.dll": pe(dll=True), "title/game/game.dll": pe("Core.dll", dll=True)}
+        self.refused(game, "title/game/game.dll: needs Core.dll", "only as title/core/core.dll")
+        check_package(game, opened_first=["title/core/core.dll"])
+        self.refused({**game, "title/core/core.dll": pe(dll=True, machine=0x14C)}, "needs Core.dll",
+                     opened_first=["title/core/core.dll"])
+        self.refused(game, "Not a library of the package: core.dll", opened_first=["core.dll"])
+        # The program itself cannot start with a library that is opened later.
+        self.refused({**game, "Game.exe": pe("core.dll")}, "Game.exe: needs core.dll",
+                     opened_first=["title/core/core.dll"])
+        game = {"Game": elf(main=True), "title/core/core.so": elf(), "title/game/game.so": elf("core.so")}
+        self.refused(game, "title/game/game.so: needs core.so")
+        check_package(game, opened_first=["title/core/core.so"])
+        self.refused({**game, "Game": elf("core.so", main=True)}, "Game: needs core.so",
+                     opened_first=["title/core/core.so"])
+
     def test_damaged(self):
         self.refused({"Game.exe": pe("a.dll")[:0x3F0]}, "Game.exe: cannot read this program")
         good = pe("a.dll", dll=True)

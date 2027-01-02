@@ -127,13 +127,13 @@ def _check_launcher(appdir):
 
 def pack_appdir(packer, loader, appdir, output, *, no_appstream=False, processors=None,
                 extract_flag=True, env=None, cwd=None, log=None, replace=False,
-                player_supplied=None, linux_floor=None):
+                **check):
     """Use the engine's pinned loader, environment and optional bounded processor count."""
     output = Path(output).absolute()
     if output.is_symlink() or (output.exists() and not replace):
         raise FileExistsError(output)
     _check_launcher(appdir)
-    recomp_closure.check_folder(appdir, player_supplied=player_supplied, linux_floor=linux_floor)
+    recomp_closure.check_folder(appdir, **check)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         pending = Path(work) / output.name
@@ -186,9 +186,9 @@ def package(cache, appdir, output, runtime=None, no_appstream=False, processors=
                     env={**os.environ, "ARCH": "x86_64"}, **check)
 
 
-def build_squashfs(root, partial, loader, scratch, *, processors=None, player_supplied=None, linux_floor=None):
+def build_squashfs(root, partial, loader, scratch, *, processors=None, **check):
     """Compose a deterministic zstd AppImage from a checked AppDir and pinned runtime."""
-    recomp_closure.check_folder(root, player_supplied=player_supplied, linux_floor=linux_floor)
+    recomp_closure.check_folder(root, **check)
     packer = shutil.which("mksquashfs")
     if not packer:
         raise ValueError("Install mksquashfs (squashfs-tools) to write an AppImage")

@@ -146,6 +146,9 @@ system (glibc 2.35). Console files and packages without programs pass.
   `player_supplied={"name.dll": "why"}` (`--player-supplied NAME=WHY`) and say
   so in the package's README. `linux_floor={"GLIBC": "2.31"}`
   (`--linux-floor GLIBC=2.31`) declares another oldest system.
+* For a library of the package that the program itself opens before the
+  plugins that need it, pass `opened_first=["title/core/core.dll"]`
+  (`--opened-first PATH`).
 * The check cannot see delay-loaded libraries and libraries a program opens by
   name. Engines add those themselves. AppRun and other start scripts
   should write `LD_LIBRARY_PATH="$HERE/usr/lib..."` so the folder can be read.
