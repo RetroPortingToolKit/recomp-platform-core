@@ -70,18 +70,26 @@ def read_pe(stream, name):
     stream.seek(at)
     coff = stream.read(24)
     if len(coff) < 24 or coff[:4] != b"PE\0\0":
-        return None     # a DOS program or plain data
+        if coff[:2] not in (b"NE", b"LE") and re.search(r"\.(dll|pyd)$", name, re.I):
+            raise ValueError("no Windows program header")
+        return None     # a DOS or 16-bit Windows program or plain data
     machine, sections = struct.unpack_from("<HH", coff, 4)
     size, flags = struct.unpack_from("<HH", coff, 20)
     optional = _exact(stream, at + 24, size)
-    if size < 96 or machine not in PE_MACHINES:
+    if not size or machine not in PE_MACHINES:
         return None     # an object file or another console
+    if size < 96:
+        raise ValueError("short program header")
     magic, = struct.unpack_from("<H", optional)
     subsystem, = struct.unpack_from("<H", optional, 68)
-    if magic not in (0x10B, 0x20B) or subsystem not in (2, 3):
+    if magic != (0x10B if machine == 0x14C else 0x20B):
+        raise ValueError("wrong program header for its processor")
+    if subsystem not in (2, 3):
         return None     # firmware, a driver or a console program
     directory = 112 if magic == 0x20B else 96
     count, = struct.unpack_from("<I", optional, directory - 4)
+    if directory + 8 * count > size:
+        raise ValueError("directory table outside the program header")
     table, = struct.unpack_from("<I", optional, directory + 8) if count > 1 else (0,)
     needed = []
     if table:
@@ -97,6 +105,8 @@ def read_pe(stream, name):
         while True:
             row = struct.unpack("<5I", _exact(stream, entry, 20))
             if not row[3]:
+                if row[4]:
+                    raise ValueError("import without a name")
                 break
             needed.append(_text(stream, offset(row[3])))
             entry += 20

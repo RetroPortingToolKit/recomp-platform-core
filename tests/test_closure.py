@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -81,6 +82,14 @@ class Windows(Check):
 
     def test_damaged(self):
         self.refused({"Game.exe": pe("a.dll")[:0x3F0]}, "Game.exe: cannot read this program")
+        good = pe("a.dll", dll=True)
+        # signature, header size, program kind, directory count, import table, import name
+        for offset, value in ((0x42, 1), (0x54, 64), (0x58, 0x10B), (0x58, 0x999), (0xC4, 17), (0xD0, 0x9000),
+                              (0x40C, 0x9000), (0x40C, 0)):
+            data = bytearray(good)
+            struct.pack_into("<I" if offset > 0x58 else "<H", data, offset, value)
+            self.refused({"mod.dll": bytes(data), "a.dll": pe(dll=True)}, "mod.dll: cannot read this program")
+        check_package({"old.dll": good[:0x40] + b"NE" + bytes(0x400)})  # 16-bit Windows
 
 
 class Linux(Check):
