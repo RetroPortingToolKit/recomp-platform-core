@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 
 WINDOWS = Path(__file__).resolve().parent / "windows"
 _POLICY = json.loads((WINDOWS / "RuntimePolicy.json").read_text(encoding="utf-8"))
@@ -80,7 +81,7 @@ def stage_runtime(stage, search_dirs):
         str(WINDOWS / "stage_runtime_dlls.ps1"),
         "-StageDir", str(Path(stage).resolve()),
         "-SearchDirsJson", json.dumps([str(Path(p).resolve()) for p in search_dirs]),
-    ], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    ], check=True, env={**os.environ, "RECOMP_PYTHON": sys.executable}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def imports(binary, objdump, *, encoding=None, stderr=None):

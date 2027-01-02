@@ -12,6 +12,7 @@ import sys
 
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import recomp_closure
 from recomp_build import job_count
 from recomp_toolchain import fetch_pinned
 
@@ -125,12 +126,14 @@ def _check_launcher(appdir):
 
 
 def pack_appdir(packer, loader, appdir, output, *, no_appstream=False, processors=None,
-                extract_flag=True, env=None, cwd=None, log=None, replace=False):
+                extract_flag=True, env=None, cwd=None, log=None, replace=False,
+                player_supplied=None, linux_floor=None):
     """Use the engine's pinned loader, environment and optional bounded processor count."""
     output = Path(output).absolute()
     if output.is_symlink() or (output.exists() and not replace):
         raise FileExistsError(output)
     _check_launcher(appdir)
+    recomp_closure.check_folder(appdir, player_supplied=player_supplied, linux_floor=linux_floor)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         pending = Path(work) / output.name
@@ -166,7 +169,7 @@ def pack_appdir(packer, loader, appdir, output, *, no_appstream=False, processor
                         raise
 
 
-def package(cache, appdir, output, runtime=None, no_appstream=False, processors=None):
+def package(cache, appdir, output, runtime=None, no_appstream=False, processors=None, **check):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
     _check_launcher(appdir)
@@ -180,11 +183,12 @@ def package(cache, appdir, output, runtime=None, no_appstream=False, processors=
             loader = Path(folder) / "runtime-x86_64"
             loader.write_bytes(extract(packer, APPIMAGETOOL[2], size))
         pack_appdir(packer, loader, appdir, output, no_appstream=no_appstream, processors=processors,
-                    env={**os.environ, "ARCH": "x86_64"})
+                    env={**os.environ, "ARCH": "x86_64"}, **check)
 
 
-def build_squashfs(root, partial, loader, scratch, *, processors=None):
+def build_squashfs(root, partial, loader, scratch, *, processors=None, player_supplied=None, linux_floor=None):
     """Compose a deterministic zstd AppImage from a checked AppDir and pinned runtime."""
+    recomp_closure.check_folder(root, player_supplied=player_supplied, linux_floor=linux_floor)
     packer = shutil.which("mksquashfs")
     if not packer:
         raise ValueError("Install mksquashfs (squashfs-tools) to write an AppImage")
@@ -219,6 +223,7 @@ def main():
     pack.add_argument("--runtime", nargs=3, metavar=("FILE", "URL", "SHA256"))
     pack.add_argument("--processors", type=int)
     pack.add_argument("--no-appstream", action="store_true")
+    recomp_closure.add_arguments(pack)
     args = parser.parse_args()
     if args.action == "deploy":
         if not args.executable and not args.library:
@@ -227,7 +232,8 @@ def main():
                              args.library, args.desktop_file, args.icon_file)
         subprocess.run(cmd, check=True)
     else:
-        package(args.cache, args.appdir, args.output, args.runtime, args.no_appstream, args.processors)
+        package(args.cache, args.appdir, args.output, args.runtime, args.no_appstream, args.processors,
+                **recomp_closure.options(args))
 
 
 if __name__ == "__main__":

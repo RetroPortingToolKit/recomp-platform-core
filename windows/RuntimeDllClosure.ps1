@@ -10,6 +10,7 @@ Use stage_runtime_dlls.ps1 for the command-line interface. #>
 # needing objdump/dumpbin on PATH.
 # ---------------------------------------------------------------------------
 
+. (Join-Path $PSScriptRoot 'PackageCheck.ps1')
 $script:RecompRuntimePolicy = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'RuntimePolicy.json') -Raw | ConvertFrom-Json
 
 function Get-PeInfo {
@@ -330,6 +331,8 @@ function Assert-RuntimeDllClosure {
   <#
     .SYNOPSIS
     Verify the staged package is self-contained and uniformly one architecture.
+    A whole stage is checked by recomp_closure.py, as in the package writers.
+    With -EntryPoint only a program in a build folder is checked, on this computer.
 
     .DESCRIPTION
     Re-reads the staged tree rather than trusting the copy pass, so a stale
@@ -365,6 +368,7 @@ function Assert-RuntimeDllClosure {
     if ($pe.Machine -ne $ExpectedMachine) {
       $problems.Add("$($f.Name): machine $($pe.Machine), expected $ExpectedMachine")
     }
+    if (-not $EntryPoint) { continue }
     $loader = Get-RecompLoaderDirectory $f.FullName $StageDir $roots
     foreach ($dep in $pe.Imports) {
       if ($present.Contains((Join-Path $loader $dep))) { continue }
@@ -376,6 +380,7 @@ function Assert-RuntimeDllClosure {
   if ($problems.Count -gt 0) {
     throw ("Release stage is not self-contained:`n  " + ($problems -join "`n  "))
   }
+  if (-not $EntryPoint) { Assert-RecompPackage -StageDir $StageDir | Out-Null }
 
   return $staged.Count
 }

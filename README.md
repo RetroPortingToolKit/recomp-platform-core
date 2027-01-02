@@ -129,6 +129,29 @@ Run the packager on the target OS after the engine has built its optimized
 executables. Engines own title metadata, writable paths, mod layouts and
 which files and notices ship. The packagers require Python 3.10 or newer.
 
+### Every package is checked
+
+`write_zip`, `write_mapped_zip`, `write_entries`, `write_tar_gz`, the AppImage
+writers and New-VerifiedReleaseArchive refuse a package that would not start
+on a player's computer. `recomp_closure.py` reads each Windows and Linux x86
+or Arm program and library by content, on any host. Each library it loads at
+start must be in the package where the system's loader looks, or in
+windows/RuntimePolicy.json or linux/RuntimePolicy.json. Libraries of the build
+computer never count. Linux files must also start on the declared oldest
+system (glibc 2.35). Console files and packages without programs pass.
+
+* `python3 recomp_closure.py STAGE` checks a folder. An engine with a writer
+  of its own calls `recomp_closure.check_package(entries)` or `check_folder`.
+* For a library that the player has to install, pass
+  `player_supplied={"name.dll": "why"}` (`--player-supplied NAME=WHY`) and say
+  so in the package's README. `linux_floor={"GLIBC": "2.31"}`
+  (`--linux-floor GLIBC=2.31`) declares another oldest system.
+* The check cannot see delay-loaded libraries and libraries a program opens by
+  name. Engines add those themselves. AppRun and other start scripts
+  should write `LD_LIBRARY_PATH="$HERE/usr/lib..."` so the folder can be read.
+
+Run `python -m unittest discover tests` after a change.
+
 ### Linux x86-64
 
 Use the optional deploy step to populate an AppDir from ELF executables.
