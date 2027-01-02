@@ -117,6 +117,11 @@ class Linux(Check):
                                 "usr/lib/libsamplerate.so.0": elf(soname="libsamplerate.so.0")})
         self.assertEqual(result, dict(windows=0, linux=3, glibc="2.35"))
 
+    def test_a_library_that_not_every_desktop_has(self):
+        game = elf("libc.so.6", "libOpenGL.so.0", main=True, runpath="$ORIGIN")
+        self.refused({"game": game}, "game: needs libOpenGL.so.0", "link libGL.so.1")
+        self.refused({"game": game, "libOpenGL.so.0": elf("libGLdispatch.so.0")}, "game: needs libOpenGL.so.0")
+
     def test_missing_and_chain(self):
         files = {"game": elf("liba.so", main=True, runpath="$ORIGIN"), "liba.so": elf("libb.so", runpath="$ORIGIN")}
         self.refused(files, "liba.so: needs libb.so")

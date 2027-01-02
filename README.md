@@ -137,7 +137,9 @@ on a player's computer. `recomp_closure.py` reads each Windows and Linux x86
 or Arm program and library by content, on any host. Each library it loads at
 start must be in the package where the system's loader looks, or in
 windows/RuntimePolicy.json or linux/RuntimePolicy.json. Libraries of the build
-computer never count. Linux files must also start on the declared oldest
+computer never count. Each list names its source: the Linux one holds only what
+glibc or the default install of Ubuntu 22.04 desktop has, and it is the one list
+for all engines. Linux files must also start on the declared oldest
 system (glibc 2.35). Console files and packages without programs pass.
 
 * `python3 recomp_closure.py STAGE` checks a folder. An engine with a writer

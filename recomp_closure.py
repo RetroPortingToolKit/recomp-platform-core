@@ -280,7 +280,7 @@ def _check_linux(programs, links, environment, allowed, opened):
                 if name in loaded:
                     program.packaged.add(name)
                     continue
-                found = lookup(program, name, chain)
+                found = None if name in LINUX["link_instead"] else lookup(program, name, chain)
                 if found:
                     program.packaged.add(name)
                     loaded[name] = found
@@ -376,7 +376,9 @@ def check_package(entries, *, player_supplied=None, linux_floor=None, opened_fir
     problems = []
     for (program, name), elsewhere in missing.items():
         where = ""
-        if elsewhere:
+        if instead := LINUX["link_instead"].get(name):
+            where = f"; link {instead} instead, a package cannot bring this one"
+        elif elsewhere:
             where = "; the package has it only as " + ", ".join(f"{p.name} ({p.machine})" for p in elsewhere)
         problems.append(f"{program}: needs {name}, which is not in the package where the loader looks "
                         f"and not part of the system{where}")
