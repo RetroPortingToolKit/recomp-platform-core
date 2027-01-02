@@ -159,6 +159,21 @@ Run `python -m unittest discover tests` after a change.
 
 ### Linux x86-64
 
+Build releases in the Ubuntu 22.04 image, so that they start on glibc 2.35.
+`linux/release.Dockerfile` defines it with GCC 12, CMake, Python, SDL2 and
+SDL3. `linux/release_container.py` runs the engine's or game's own build
+command in it, on Windows or Linux with Docker:
+
+```sh
+python linux/release_container.py --source "$game" --work "$out" --settings settings.json \
+  --input "$rom" -- bash tools/build-linux.sh --rom "/input/$(basename "$rom")" --out /work/out
+```
+
+The settings file holds the image's build arguments that an engine needs to
+change, such as `{"EXTRA_PACKAGES": "libgtk-3-dev", "RUST": "1.97.1"}` or
+another SDL version with its SHA-256. SDL is in `/opt/sdl`; ask for it with
+`-DCMAKE_PREFIX_PATH=/opt/sdl`. Link `libGL.so.1`, not `libOpenGL.so.0`.
+
 Use the optional deploy step to populate an AppDir from ELF executables.
 Engines with an existing library closure can supply a complete AppDir directly.
 Provide an executable AppRun, icon and desktop entry before packing.
