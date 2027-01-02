@@ -22,9 +22,10 @@ other development files out of the stage. The helpers never launch the target.
 ## Release rules
 
 * `RuntimePolicy.json` names Windows API sets, baseline OS libraries and compiler
-  runtime families. Native checks can also consult System32. An installed VC
-  runtime in System32 does not substitute for redistributable files. A cross
-  build must use target imports and target directories.
+  runtime families. Staging in a build folder can also consult System32. A
+  finished package is checked against the fixed list only (see "Every package is
+  checked" in the main README), so add a missing Windows library to the list.
+  A cross build must use target imports and target directories.
 * Declared root order breaks ties. Each loader directory gets its own closure.
   Do not use the host PATH to fill missing imports. Repeated explicit CMake
   inputs must have identical bytes if they share a Windows basename.

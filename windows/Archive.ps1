@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot 'PackageCheck.ps1')
+
 function Get-RecompEmptyDirectories([string]$Stage) {
     foreach ($dir in Get-ChildItem -LiteralPath $Stage -Directory -Recurse | Sort-Object FullName) {
         if (!(Get-ChildItem -LiteralPath $dir.FullName -Force | Select-Object -First 1)) {
@@ -48,11 +50,14 @@ function Assert-ReleaseArchive([string]$zip, [string]$stage, [switch]$IncludeEmp
       $stream = $entry.Open()
       try {
         $archiveHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        # Not Get-FileHash: Windows PowerShell started from PowerShell 7 does not find it.
+        $stream.Dispose()
+        $stream = [IO.File]::OpenRead($expected[$relative])
+        $stageHash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
       } finally {
         $stream.Dispose()
         $sha.Dispose()
       }
-      $stageHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $expected[$relative]).Hash
       if ($archiveHash -ne $stageHash) {
         throw "release archive content differs from staging: $relative"
       }
@@ -67,7 +72,9 @@ function Assert-ReleaseArchive([string]$zip, [string]$stage, [switch]$IncludeEmp
 }
 
 
-function New-VerifiedReleaseArchive([string]$Stage, [string]$Zip, [switch]$IncludeEmptyDirectories) {
+function New-VerifiedReleaseArchive([string]$Stage, [string]$Zip, [switch]$IncludeEmptyDirectories,
+                                    [hashtable]$PlayerSupplied = @{}) {
+    Assert-RecompPackage -StageDir $Stage -PlayerSupplied $PlayerSupplied | Out-Null
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $full = [IO.Path]::GetFullPath($Stage).TrimEnd('\') + '\'

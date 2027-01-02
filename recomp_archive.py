@@ -14,6 +14,8 @@ import time
 from pathlib import Path, PurePosixPath
 import zipfile
 
+import recomp_closure
+
 
 def _name(value):
     name = str(value).replace("\\", "/")
@@ -125,13 +127,22 @@ def stage_payload(stage, *, files=None, preserve_links=False, **metadata):
     return payload(entries(), **metadata)
 
 
-def write_zip(stage, output, *, prefix="", level=None, exclusive=True, hashes=None, files=None, epoch=None):
+def _check_programs(data, check):
+    """Every writer refuses a package whose programs need a library that is not there.
+    The writers pass their check options on to recomp_closure.check_package."""
+    recomp_closure.check_package(
+        {name: source.target if isinstance(source, _Link) else source
+         for name, source in data.entries.items() if not name.endswith("/")}, **check)
+
+
+def write_zip(stage, output, *, prefix="", level=None, exclusive=True, hashes=None, files=None, epoch=None,
+              **check):
     """Preserve caller order and compression. Read back the final member names and contents."""
     data = stage_payload(stage, files=hashes if files is None else files, hashes=hashes)
-    write_entries(output, data, exclusive=exclusive, level=level, prefix=prefix, epoch=epoch)
+    write_entries(output, data, exclusive=exclusive, level=level, prefix=prefix, epoch=epoch, **check)
 
 
-def write_mapped_zip(output, files, extras, *, level=6, exclusive=True, strict_timestamps=True):
+def write_mapped_zip(output, files, extras, *, level=6, exclusive=True, strict_timestamps=True, **check):
     """Store (archive name, Path) pairs followed by generated text or bytes."""
     entries = {}
     for name, value in files:
@@ -143,7 +154,7 @@ def write_mapped_zip(output, files, extras, *, level=6, exclusive=True, strict_t
             raise ValueError(f"Duplicate archive path: {name}")
         entries[name] = value.encode("utf-8") if isinstance(value, str) else value
     write_entries(output, entries, level=level, exclusive=exclusive,
-                  strict_timestamps=strict_timestamps)
+                  strict_timestamps=strict_timestamps, **check)
 
 
 @contextmanager
@@ -177,11 +188,12 @@ def _pending(output, exclusive):
 
 
 def write_entries(output, entries, *, level=None, exclusive=True, prefix="", info_factory=None,
-                  strict_timestamps=True, hashes=None, epoch=None):
+                  strict_timestamps=True, hashes=None, epoch=None, **check):
     """Write ordered Path or bytes entries or an already checked Payload."""
     data = entries if isinstance(entries, Payload) else payload(entries, hashes=hashes)
     if hashes is not None and hashes != data.hashes:
         raise ValueError("Conflicting manifest")
+    _check_programs(data, check)
     level = RELEASE_LEVEL if level is None else level
     root = _name(prefix) + "/" if prefix else ""
     with _pending(output, exclusive) as pending:
@@ -228,8 +240,9 @@ def write_entries(output, entries, *, level=None, exclusive=True, prefix="", inf
 def write_tar_gz(output, data, *, prefix="", level=RELEASE_LEVEL, epoch=None,
                  exclusive=True, directories=None, numeric_owner=False,
                  normalize_modes=False, executable_mask=stat.S_IXUSR, gzip_epoch=None,
-                 preamble=b""):
+                 preamble=b"", **check):
     """Pass the stage root as directories to retain directory entries and modes."""
+    _check_programs(data, check)
     root = _name(prefix) + "/" if prefix else ""
     with _pending(output, exclusive) as pending:
         expected = {}
@@ -326,5 +339,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--prefix", default="")
     parser.add_argument("--level", type=int)
+    recomp_closure.add_arguments(parser)
     args = parser.parse_args()
-    write_zip(args.stage, args.output, prefix=args.prefix, level=args.level)
+    write_zip(args.stage, args.output, prefix=args.prefix, level=args.level, **recomp_closure.options(args))
